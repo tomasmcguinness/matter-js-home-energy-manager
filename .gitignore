@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+*.log
+.env
+hems.config.json
+
+# Device secrets (NVS dumps hold the fabric private keys)
+*.bin

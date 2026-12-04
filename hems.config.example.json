@@ -1,0 +1,18 @@
+{
+  "httpPort": 8080,
+  "timezone": "Europe/London",
+  "dataDir": "./data",
+  "solar": {
+    "latitude": 52.42,
+    "longitude": -1.78,
+    "declination": 45,
+    "azimuth": 0,
+    "kwp": 4.8
+  },
+  "matter": {
+    "fabricLabel": "Home Energy Manager",
+    "fabricId": 112233,
+    "port": 5580,
+    "regulatoryCountryCode": "GB"
+  }
+}

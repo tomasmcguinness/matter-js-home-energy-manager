@@ -1,0 +1,24 @@
+{
+  "name": "matter-js-home-energy-manager",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Home Energy Management System (HEMS) built on matter.js: Matter controller, consumption/surplus forecasting and appliance scheduling with a React node-graph UI.",
+  "type": "module",
+  "workspaces": [
+    "server",
+    "ui"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "npm run build -w ui && npm run build -w server",
+    "start": "npm run start -w server",
+    "dev": "npm run dev -w server",
+    "dev:ui": "npm run dev -w ui",
+    "test": "npm test -w server",
+    "import-sd": "npm run import-sd -w server --",
+    "fake-meter": "npm run fake-meter -w server --",
+    "import-fabric": "npm run import-fabric -w server --"
+  }
+}
