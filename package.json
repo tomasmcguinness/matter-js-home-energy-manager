@@ -9,7 +9,7 @@
     "ui"
   ],
   "engines": {
-    "node": ">=20.19"
+    "node": ">=20.19.0 <21 || >=22.13.0"
   },
   "scripts": {
     "build": "npm run build -w ui && npm run build -w server",

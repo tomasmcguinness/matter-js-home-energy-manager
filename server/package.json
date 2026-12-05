@@ -19,6 +19,7 @@
     "@fastify/websocket": "^11.3.8",
     "@matter/main": "^0.18.1",
     "@matter/node": "^0.18.1",
+    "@matter/nodejs": "^0.18.1",
     "@matter/protocol": "^0.18.1",
     "@matter/types": "^0.18.1",
     "@modelcontextprotocol/sdk": "^1.32.2",

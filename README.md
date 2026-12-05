@@ -13,6 +13,8 @@ The React UI (node-graph topology editor, power charts, forecasts, schedule) is 
 
 ## Quick start
 
+Requires Node.js 20.19+ (20.x) or 22.13+, matter.js's supported range. `@matter/nodejs` is a direct dependency so npm always installs it; as an optional dependency of `@matter/main` it is silently skipped on Node 22.0–22.12, and the server then fails with `Cannot find package '@matter/nodejs'`.
+
 ```bash
 npm install
 npm run build        # builds ui/dist and server/dist
