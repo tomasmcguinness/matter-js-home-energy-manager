@@ -56,7 +56,7 @@ describe('REST API', () => {
   })
 
   it('places the grid meter and logs sample data through the pipeline', async () => {
-    const { app } = await server()
+    const { app, hems } = await server()
     const date = '2026-06-10'
     freezeAt('2026-06-11', 3)
 
@@ -72,6 +72,10 @@ describe('REST API', () => {
     const missing = await app.inject({ method: 'POST', url: '/api/test/rollup-hourly?date=2020-01-01' })
     expect(missing.statusCode).toBe(404)
 
+    // Served from the background usage history: building until its first refresh.
+    const building = await app.inject({ method: 'GET', url: '/api/data/daily-energy?days=2' })
+    expect(building.json()).toEqual({ building: true, nodes: [], days: [] })
+    await hems.energy.refreshHistory()
     const daily = await app.inject({ method: 'GET', url: '/api/data/daily-energy?days=2' })
     expect(daily.json().days).toHaveLength(2)
     expect(daily.json().days[0].kwh.grid_meter).toBeGreaterThan(0)

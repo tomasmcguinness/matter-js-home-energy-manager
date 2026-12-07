@@ -51,17 +51,31 @@ export function registerDeviceRoutes(app: FastifyInstance, hems: Hems): void {
     }),
   }))
 
-  /** Endpoints of a device type not yet claimed by a graph node; label inherited from the nearest labelled ancestor. */
+  /**
+   * Endpoints matching any of the device types in ?deviceTypeId= (comma-separated,
+   * decimal or 0x hex, up to 4) not yet claimed by a graph node; label inherited
+   * from the nearest labelled ancestor. With role=device, the claims are
+   * appliances' linked devices (settings.device) instead of meters, so one
+   * endpoint can be an appliance's meter and its device.
+   */
   app.get('/api/devices/endpoints', async (req, reply) => {
     const raw = q(req).deviceTypeId
-    if (!raw) return sendError(reply, 400, 'Missing deviceTypeId')
-    const filter = Number(raw.startsWith('0x') ? Number.parseInt(raw, 16) : Number.parseInt(raw, 10))
-    const used = hems.topology.usedEndpoints()
+    const filters: number[] = []
+    for (const part of (raw ?? '').split(',')) {
+      if (filters.length >= 4) break
+      const t = part.trim()
+      const n = /^0x[0-9a-f]+$/i.test(t) ? Number.parseInt(t, 16) : /^\d+$/.test(t) ? Number.parseInt(t, 10) : Number.NaN
+      if (Number.isNaN(n)) break
+      filters.push(n)
+    }
+    if (!filters.length) return sendError(reply, 400, 'Missing deviceTypeId')
+    const used = hems.topology.usedEndpoints(q(req).role === 'device' ? 'device' : 'meter')
     const endpoints = []
     for (const d of devices.devices) {
       const deviceName = d.name || d.productName
       for (const ep of d.endpoints) {
-        if (!ep.deviceTypes.includes(filter)) continue
+        const matched = filters.find(f => ep.deviceTypes.includes(f))
+        if (matched === undefined) continue
         if (used.some(u => u.nodeId === d.nodeId && u.endpointId === ep.endpointId)) continue
         let label = ep.label || undefined
         let parent = ep.parentEndpointId
@@ -73,7 +87,7 @@ export function registerDeviceRoutes(app: FastifyInstance, hems: Hems): void {
           if (p.label) label = p.label
           parent = p.parentEndpointId
         }
-        endpoints.push({ nodeId: d.nodeId, endpointId: ep.endpointId, label: label ?? '', deviceName: deviceName ?? '' })
+        endpoints.push({ nodeId: d.nodeId, endpointId: ep.endpointId, label: label ?? '', deviceName: deviceName ?? '', deviceType: matched })
       }
     }
     return { endpoints }

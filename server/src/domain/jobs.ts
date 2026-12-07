@@ -1,7 +1,9 @@
 // Scheduled jobs (ports of the timers in solar_forecast.c and node_power_logger.cpp):
-//  - 02:00 local: fetch today's solar forecast, retrain the surplus model and
-//    appliance profiles, rebuild the consumption fallback and today's surplus.
-//  - catch-up at boot (and hourly): run the daily job if today's surplus is missing.
+//  - 02:00 local: retrain the appliance profiles; with solar wired, also fetch
+//    today's solar forecast, retrain the surplus model, rebuild the consumption
+//    fallback and today's surplus.
+//  - catch-up at boot (and hourly): with solar wired, run the daily job if
+//    today's surplus is missing.
 //  - midnight: roll up yesterday to hourly, freeze its cost/split, build
 //    tomorrow's consumption forecast.
 
@@ -75,14 +77,32 @@ export class Jobs {
     )
   }
 
+  /**
+   * Forecasting only means something once solar is wired: without it there is
+   * no surplus to predict, and a home on plugs and clamps alone shouldn't call
+   * the forecast provider every night.
+   */
+  private forecastingConfigured(): boolean {
+    return this.hems.energy.hasRole('solar')
+  }
+
   /** The nightly pipeline for today. Throws if the solar fetch fails (as the firmware returns early). */
   async runDailyJob(): Promise<void> {
     if (!clockIsSet()) throw new Error('Wall clock not set')
     const { storage, topology, solarProvider } = this.hems
     const target = today()
+    // Independent of the forecast, so a failed fetch doesn't skip it.
+    try {
+      await trainAllApplianceProfiles(storage, topology, PROFILE_WINDOW_DAYS)
+    } catch (e) {
+      log.warn('jobs', `Appliance profile training failed: ${(e as Error).message}`)
+    }
+    if (!this.forecastingConfigured()) {
+      log.info('jobs', 'No solar inverter wired — skipping the solar and surplus forecast')
+      return
+    }
     await fetchAndStoreSolar(storage, solarProvider, target)
     await trainSurplusModel(storage, SURPLUS_TRAIN_WINDOW_DAYS)
-    await trainAllApplianceProfiles(storage, topology, PROFILE_WINDOW_DAYS)
     const cf = await computeConsumptionForecast(storage, target)
     if (!cf.ok) log.warn('jobs', `Consumption forecast for ${target}: no prior data (fallback only)`)
     const sf = await computeSurplusForecast(storage, target)
@@ -93,6 +113,9 @@ export class Jobs {
   /** Run the daily job if today's surplus forecast (its final output) is missing. */
   async catchUp(): Promise<void> {
     if (!clockIsSet()) return
+    // Without solar there is never a surplus forecast, so this would re-run the
+    // job on every check. The 02:00 run still refreshes the appliance profiles.
+    if (!this.forecastingConfigured()) return
     const target = today()
     if (await this.hems.storage.forecasts.read('surplus', target)) return
     log.info('jobs', `No surplus forecast for ${target} — running daily job now`)

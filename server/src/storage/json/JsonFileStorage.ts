@@ -9,6 +9,10 @@
 //   tariff/<tariff|price>/<YYYY-MM-DD>.json  96-slot price days
 //   cache/<cost|split>/<YYYY-MM-DD>.json     derived per-day caches
 //   config/nodes.json, config/devices.json   topology graph + device registry
+//   appliance/state-<graphId>/<YYYY-MM-DD>.ndjson  linked appliance device state per minute
+//   appliance/programs-<graphId>.json        an appliance's program catalogue
+//   logs/<log>/<YYYY-MM-DD>.ndjson           event logs (subscription diagnostics)
+//   state/<name>.json                        small documents (price forecast, OpenADR)
 //
 // <stream> is the StreamId with ':' replaced by '-' ("node:dishwasher" ->
 // "node-dishwasher"), so folders read like the firmware's file prefixes.
@@ -22,6 +26,10 @@ import path from 'node:path'
 import { isSafeToken, isValidDate, localDate } from '../../util/time.js'
 import type {
   ApplianceProfile,
+  ApplianceStateRecord,
+  ApplianceStateStore,
+  DocumentStore,
+  EventLogStore,
   CacheKind,
   CacheStore,
   ConfigStore,
@@ -231,7 +239,7 @@ class JsonModelStore implements ModelStore {
   async getProfile(graphId: string): Promise<ApplianceProfile | null> {
     if (!isSafeToken(graphId)) return null
     const p = await readJson<ApplianceProfile>(this.profileFile(graphId))
-    return p && p.version === 1 ? p : null
+    return p && (p.version === 1 || p.version === 2 || p.version === 3) ? p : null
   }
   async putProfile(graphId: string, profile: ApplianceProfile): Promise<void> {
     await writeJson(this.profileFile(graphId), profile)
@@ -287,8 +295,94 @@ class JsonConfigStore implements ConfigStore {
   }
 }
 
+async function readNdjson<T>(file: string): Promise<T[] | null> {
+  const text = await readText(file)
+  if (text === null) return null
+  const out: T[] = []
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    try {
+      out.push(JSON.parse(line) as T)
+    } catch {
+      // A torn final line (power cut mid-append) is skipped.
+    }
+  }
+  return out
+}
+
+async function appendNdjson(file: string, records: unknown[]): Promise<void> {
+  if (!records.length) return
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.appendFile(file, records.map(r => JSON.stringify(r)).join('\n') + '\n')
+}
+
+function safeId(id: string): string {
+  if (!isSafeToken(id)) throw new Error(`Unsafe id: ${id}`)
+  return id
+}
+
+class JsonApplianceStateStore implements ApplianceStateStore {
+  constructor(private root: string) {}
+  private stateFile(graphId: string, date: string): string {
+    checkDate(date)
+    return path.join(this.root, 'appliance', `state-${safeId(graphId)}`, `${date}.ndjson`)
+  }
+  private programsFile(graphId: string): string {
+    return path.join(this.root, 'appliance', `programs-${safeId(graphId)}.json`)
+  }
+  async appendState(graphId: string, records: ApplianceStateRecord[]): Promise<void> {
+    const byDate = new Map<string, ApplianceStateRecord[]>()
+    for (const r of records) {
+      const d = localDate(r.t)
+      byDate.set(d, [...(byDate.get(d) ?? []), r])
+    }
+    for (const [date, recs] of byDate) await appendNdjson(this.stateFile(graphId, date), recs)
+  }
+  async readState(graphId: string, date: string): Promise<ApplianceStateRecord[] | null> {
+    if (!isSafeToken(graphId) || !isValidDate(date)) return null
+    return readNdjson<ApplianceStateRecord>(this.stateFile(graphId, date))
+  }
+  async getPrograms(graphId: string): Promise<string[]> {
+    if (!isSafeToken(graphId)) return []
+    const labels = await readJson<unknown[]>(this.programsFile(graphId))
+    return Array.isArray(labels) ? labels.map(l => (typeof l === 'string' ? l : '')) : []
+  }
+  async putPrograms(graphId: string, labels: string[]): Promise<void> {
+    await writeJson(this.programsFile(graphId), labels)
+  }
+}
+
+class JsonEventLogStore implements EventLogStore {
+  constructor(private root: string) {}
+  private file(log: string, date: string): string {
+    checkDate(date)
+    return path.join(this.root, 'logs', safeId(log), `${date}.ndjson`)
+  }
+  async append(log: string, date: string, records: unknown[]): Promise<void> {
+    await appendNdjson(this.file(log, date), records)
+  }
+  async read<T>(log: string, date: string): Promise<T[] | null> {
+    if (!isSafeToken(log) || !isValidDate(date)) return null
+    return readNdjson<T>(this.file(log, date))
+  }
+}
+
+class JsonDocumentStore implements DocumentStore {
+  constructor(private root: string) {}
+  private file(name: string): string {
+    return path.join(this.root, 'state', `${safeId(name)}.json`)
+  }
+  async get<T>(name: string): Promise<T | null> {
+    if (!isSafeToken(name)) return null
+    return readJson<T>(this.file(name))
+  }
+  async put(name: string, value: unknown): Promise<void> {
+    await writeJson(this.file(name), value)
+  }
+}
+
 /** Top-level folders this store owns (the Matter fabric store lives beside them). */
-const OWNED_DIRS = ['series', 'hourly', 'forecast', 'models', 'tariff', 'cache', 'config']
+const OWNED_DIRS = ['series', 'hourly', 'forecast', 'models', 'tariff', 'cache', 'config', 'appliance', 'logs', 'state']
 
 export class JsonFileStorage implements Storage {
   readonly series: SeriesStore
@@ -297,6 +391,9 @@ export class JsonFileStorage implements Storage {
   readonly tariffs: TariffStore
   readonly caches: CacheStore
   readonly config: ConfigStore
+  readonly appliances: ApplianceStateStore
+  readonly events: EventLogStore
+  readonly documents: DocumentStore
 
   constructor(readonly root: string) {
     this.series = new JsonSeriesStore(root)
@@ -305,6 +402,9 @@ export class JsonFileStorage implements Storage {
     this.tariffs = new JsonTariffStore(root)
     this.caches = new JsonCacheStore(root)
     this.config = new JsonConfigStore(root)
+    this.appliances = new JsonApplianceStateStore(root)
+    this.events = new JsonEventLogStore(root)
+    this.documents = new JsonDocumentStore(root)
   }
 
   describe(): string {

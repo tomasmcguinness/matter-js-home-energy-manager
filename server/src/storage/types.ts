@@ -58,9 +58,27 @@ export interface SurplusModel {
   n: number[][]
 }
 
-/** Learned per-appliance usage profile (all power in mW). */
+/** Stats for one program of an appliance linked to a Matter appliance device. */
+export interface ApplianceProgramProfile {
+  /** The appliance's program catalogue id (see ApplianceStateStore). */
+  programId: number
+  runs: number
+  avgPowerMw: number
+  stdPowerMw: number
+  avgLenMin: number
+  stdLenMin: number
+  avgEnergyMwh: number
+  /** Cycles on each weekday, by tm_wday (0 = Sunday). */
+  dowRuns: number[]
+}
+
+/**
+ * Learned per-appliance usage profile (all power in mW). Version 1 has no
+ * weekday or program stats; version 2 adds the dow_* arrays; version 3 the
+ * per-program stats (most runs first). Older versions load with those empty.
+ */
 export interface ApplianceProfile {
-  version: 1
+  version: 1 | 2 | 3
   windowDays: number
   trainedUnix: number
   standbyMw: number
@@ -70,6 +88,13 @@ export interface ApplianceProfile {
   stdProgramLenMin: number
   programCount: number
   daysWithData: number
+  /** Days of each weekday (tm_wday) that had any minute records. */
+  dowDays?: number[]
+  /** Cycles detected on each weekday. */
+  dowRuns?: number[]
+  /** Energy drawn by those cycles, mWh. */
+  dowEnergyMwh?: number[]
+  programs?: ApplianceProgramProfile[]
 }
 
 export interface ModelStore {
@@ -161,6 +186,45 @@ export interface ConfigStore {
   putDevices(data: DeviceRegistryData): Promise<void>
 }
 
+/**
+ * One minute of a linked appliance device's state. Enum values are Matter's;
+ * APPLIANCE_UNKNOWN marks one not known.
+ */
+export interface ApplianceStateRecord {
+  t: number // unix seconds of the minute
+  op: number // OperationalStateEnum
+  program: number // catalogue id
+  phase: number // index into the device's PhaseList
+  reachable: boolean
+}
+
+export const APPLIANCE_UNKNOWN = 0xff
+
+/**
+ * State history of the Matter appliance devices linked to appliance nodes, and
+ * each appliance's program catalogue: the labels its programs have been seen
+ * under, whose index is the program id (stable for the life of the graph node).
+ */
+export interface ApplianceStateStore {
+  appendState(graphId: string, records: ApplianceStateRecord[]): Promise<void>
+  /** A day of state records in append order, or null if the day has none. */
+  readState(graphId: string, date: string): Promise<ApplianceStateRecord[] | null>
+  getPrograms(graphId: string): Promise<string[]>
+  putPrograms(graphId: string, labels: string[]): Promise<void>
+}
+
+/** Append-only per-day event logs (subscription diagnostics). */
+export interface EventLogStore {
+  append(log: string, date: string, records: unknown[]): Promise<void>
+  read<T = unknown>(log: string, date: string): Promise<T[] | null>
+}
+
+/** Small named JSON documents: settings and state that outlive a restart. */
+export interface DocumentStore {
+  get<T = unknown>(name: string): Promise<T | null>
+  put(name: string, value: unknown): Promise<void>
+}
+
 /** Diagnostic listing of persisted items (files, rows, ...). */
 export interface StoredItem {
   name: string
@@ -174,6 +238,9 @@ export interface Storage {
   tariffs: TariffStore
   caches: CacheStore
   config: ConfigStore
+  appliances: ApplianceStateStore
+  events: EventLogStore
+  documents: DocumentStore
   /** Human-readable description of where data lives (for logs and diagnostics). */
   describe(): string
   /** Enumerate stored items for debugging (optionally filtered). */

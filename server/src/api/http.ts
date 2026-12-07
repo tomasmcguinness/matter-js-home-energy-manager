@@ -14,6 +14,7 @@ import { registerForecastRoutes } from './routes/forecast.js'
 import { registerTestRoutes } from './routes/test.js'
 import { registerCompanionRoutes } from './routes/companion.js'
 import { registerDebugRoutes } from './routes/debug.js'
+import { registerOpenAdrRoutes } from './routes/openadr.js'
 import { registerWebSocket } from './ws.js'
 import { registerMcp } from './mcp.js'
 import { log } from '../util/log.js'
@@ -55,6 +56,7 @@ export async function buildServer(hems: Hems, opts: { logger?: boolean } = {}): 
   registerTestRoutes(app, hems)
   registerCompanionRoutes(app, hems)
   registerDebugRoutes(app, hems)
+  registerOpenAdrRoutes(app, hems)
   registerMcp(app, hems)
 
   const uiDir = hems.config.uiDir

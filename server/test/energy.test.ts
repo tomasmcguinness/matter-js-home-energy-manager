@@ -85,6 +85,7 @@ describe('solar/grid split', () => {
     await storage.tariffs.put('tariff', DATE, { version: 1, currency: 826, decimals: 4, unit: 0, price: new Array(96).fill(3000) })
     await storage.series.writeMinutes(GRID_STREAM, DATE, minutes(() => 1_000_000))
     await storage.series.writeMinutes(nodeStream('kettle'), DATE, minutes(() => 500_000))
+    await energy.refreshHistory()
     const j = (await energy.dailyEnergyJson(1)) as { days: { date: string; kwh: Record<string, number>; cost: Record<string, number> }[]; currency: number }
     expect(j.currency).toBe(826)
     expect(j.days[0].date).toBe(DATE)

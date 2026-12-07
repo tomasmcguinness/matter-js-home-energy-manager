@@ -2,6 +2,11 @@
 // node/endpoint/cluster/attribute. Values are kept in raw Matter units (mW, mV,
 // mA, half-percent) so the UI and the loggers read exactly what the firmware's
 // ValueCache held.
+//
+// A value can be dropped (invalidate) when it can no longer be trusted: the
+// device reported null, or its subscription ended. The entry is kept with its
+// last update time, which tells a dropped value from one never seen; the next
+// set() restores it.
 
 export const EPM_CLUSTER = 0x0090 // Electrical Power Measurement
 export const EPM_VOLTAGE = 0x0004
@@ -16,6 +21,8 @@ export interface ValueEntry {
   clusterId: number
   attributeId: number
   value: number
+  /** False after invalidate(), until the next set(). */
+  valid: boolean
   /** Unix seconds of the last report. */
   lastUpdate: number
 }
@@ -32,12 +39,26 @@ export class ValueCache {
       clusterId,
       attributeId,
       value,
+      valid: true,
       lastUpdate: at,
     })
   }
 
+  /** The current value, or undefined if there is none or it was dropped. */
   get(nodeId: number, endpointId: number, clusterId: number, attributeId: number): ValueEntry | undefined {
-    return this.#entries.get(key(nodeId, endpointId, clusterId, attributeId))
+    const e = this.#entries.get(key(nodeId, endpointId, clusterId, attributeId))
+    return e?.valid ? e : undefined
+  }
+
+  /** Drop the value held for one key, keeping the entry. */
+  invalidate(nodeId: number, endpointId: number, clusterId: number, attributeId: number): void {
+    const e = this.#entries.get(key(nodeId, endpointId, clusterId, attributeId))
+    if (e) e.valid = false
+  }
+
+  /** Drop every value of a node (its subscription ended or it was removed). */
+  invalidateNode(nodeId: number): void {
+    for (const e of this.#entries.values()) if (e.nodeId === nodeId) e.valid = false
   }
 
   /** Drop everything cached for a node (it was removed). */
@@ -45,6 +66,7 @@ export class ValueCache {
     for (const [k, v] of this.#entries) if (v.nodeId === nodeId) this.#entries.delete(k)
   }
 
+  /** Every entry, dropped ones included (check `valid`). */
   snapshot(): ValueEntry[] {
     return [...this.#entries.values()]
   }

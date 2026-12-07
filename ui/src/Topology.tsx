@@ -1,12 +1,13 @@
 import { ReactFlow, ReactFlowProvider, useNodeConnections, useEdges, Background, BackgroundVariant, useNodesState, useEdgesState, type Node, type Edge, type EdgeChange, type ReactFlowInstance, type Viewport, addEdge, useReactFlow, Handle, Position } from '@xyflow/react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PowerFlowEdge } from './PowerFlowEdge'
 import { GridModal } from './GridModal'
 import { AddLoadModal, type AddedLoad } from './AddLoadModal'
 import { EditNodeModal, type NodeSettings } from './EditNodeModal'
 import { useWebSocket, type WsMessage } from './useWebSocket'
 import { DnDProvider, useDnD } from './DnDContext';
-import { fmtMoney, fmtUnitPrice, useCurrentPrice } from './tariff'
+import { fmtMoney, fmtRate, fmtUnitPrice, useCurrentPrice, useLiveCost, type LiveCost } from './tariff'
+import { useSetup } from './setup'
 
 const edgeTypes = { powerFlow: PowerFlowEdge }
 
@@ -44,13 +45,24 @@ function ConsumerUnitNode({ data }: { data: { label: string } }) {
 }
 
 type PowerMeasurement = { voltage?: number, current?: number, power?: number }
-type DeviceNodeData = { label: string; nodeId?: number; endpointId?: number; power?: PowerMeasurement; batteryPercent?: number; standbyW?: number; status?: LoadStatus }
+type DeviceNodeData = { label: string; nodeId?: number; endpointId?: number; power?: PowerMeasurement; batteryPercent?: number; standbyW?: number; status?: LoadStatus; appliance?: string }
 
 // Running state of an appliance, derived from its live draw and learned standby.
 type LoadStatus = 'running' | 'standby' | 'off'
 
 // Learned profile fields served by GET /api/appliance/profiles (see Appliances.tsx).
-type ProfilesResponse = { appliances: { graph_id: string; trained: boolean; standby_w?: number }[] }
+// device is the live state of a linked Matter appliance (dishwasher, washer).
+type LinkedApplianceState = { reachable: boolean; operational_state: number | null; program: string }
+type ProfilesResponse = { appliances: { graph_id: string; trained: boolean; standby_w?: number; device?: LinkedApplianceState }[] }
+
+const OPERATIONAL_STATES = ['Stopped', 'Running', 'Paused', 'Error']
+
+// "Running · Eco 50°" for a load linked to a Matter appliance, as of the page load.
+function applianceSummary(d: LinkedApplianceState): string {
+  if (!d.reachable) return 'Offline'
+  const state = d.operational_state === null ? '' : OPERATIONAL_STATES[d.operational_state] ?? ''
+  return [state, d.program].filter(Boolean).join(' · ')
+}
 
 // The learned standby is the centre of a 5 W histogram band, so the threshold is
 // the top of that band to stop readings that wobble around the centre flickering.
@@ -89,7 +101,10 @@ type ValueEntry = { clusterId: number; attributeId: number; value: number }
 
 // Map a single attribute (cluster + attribute id) to the PowerMeasurement field it sets.
 // Shared by the initial /api/nodes hydration and live websocket updates.
-function powerFromAttribute(clusterId: number, attributeId: number, value: number): PowerMeasurement {
+// A null value means the reading was dropped (the device disconnected or reported null);
+// the key is then present but undefined, so merging it clears the old reading.
+function powerFromAttribute(clusterId: number, attributeId: number, rawValue: number | null): PowerMeasurement {
+  const value = rawValue ?? undefined
   const pm: PowerMeasurement = {}
   if (clusterId === EPM_CLUSTER) {
     if (attributeId === EPM_VOLTAGE) pm.voltage = value
@@ -101,8 +116,10 @@ function powerFromAttribute(clusterId: number, attributeId: number, value: numbe
 
 // Map a Power Source BatPercentRemaining report to a 0..100 state of charge, or
 // undefined for any other attribute. Half-percent units are halved and clamped.
-function batteryPercentFromAttribute(clusterId: number, attributeId: number, value: number): number | undefined {
+// null when the reading was dropped.
+function batteryPercentFromAttribute(clusterId: number, attributeId: number, value: number | null): number | null | undefined {
   if (clusterId === POWER_SOURCE_CLUSTER && attributeId === BAT_PERCENT_REMAINING) {
+    if (value === null) return null
     console.log('PowerSource update received!')
     return Math.max(0, Math.min(100, value / 2))
   }
@@ -123,7 +140,24 @@ function ImportCost({ powerMw }: { powerMw?: number }) {
   )
 }
 
-function DeviceNode({ data }: { data: DeviceNodeData }) {
+// The live cost (GET /api/cost/now), polled once for the whole canvas.
+const LiveCostContext = createContext<LiveCost | null>(null)
+
+// What a load on the consumer unit is costing right now: its share of the grid
+// import cost, by its share of consumption. Nothing for nodes that are not loads
+// or while the current slot is unpriced.
+function LoadCost({ graphId }: { graphId: string }) {
+  const live = useContext(LiveCostContext)
+  const load = live?.priced ? live.loads?.find(l => l.id === graphId) : undefined
+  if (load?.cost_per_hour === undefined) return null
+  return (
+    <>
+      <span style={{ color: '#94a3b8' }}>Cost</span><span style={{ textAlign: 'right' }}>{fmtRate(load.cost_per_hour, live?.currency)}</span>
+    </>
+  )
+}
+
+function DeviceNode({ id, data }: { id: string; data: DeviceNodeData }) {
   const badge = data.status && data.status !== 'running' ? STATUS_BADGE[data.status] : null
   // The handle is the role: a meter feeding the consumer unit's grid handle is the grid meter.
   const isGrid = useNodeConnections({ handleType: 'source', handleId: 'power-out' })
@@ -148,8 +182,13 @@ function DeviceNode({ data }: { data: DeviceNodeData }) {
         <span style={{ color: '#94a3b8' }}>V</span><span style={{textAlign: 'right'}}>{fmt(data.power?.voltage, 'V')}</span>
         <span style={{ color: '#94a3b8' }}>I</span><span style={{textAlign: 'right'}}>{fmt(data.power?.current, 'A')}</span>
         <span style={{ color: '#94a3b8' }}>P</span><span style={{textAlign: 'right'}}>{fmt(data.power?.power, 'W')}</span>
-        {isGrid && <ImportCost powerMw={data.power?.power} />}
+        {isGrid ? <ImportCost powerMw={data.power?.power} /> : <LoadCost graphId={id} />}
       </div>
+      {data.appliance && (
+        <div style={{ padding: '3px 10px', borderTop: '1px solid #e2e8f0', fontSize: 11, color: '#475569', whiteSpace: 'nowrap' }}>
+          {data.appliance}
+        </div>
+      )}
       <Handle type="source" position={Position.Right} id="power-out" />
     </>
   )
@@ -644,6 +683,21 @@ function editSettings(node: Node): NodeSettings {
 function Topology() {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
   const [edges, setEdges, onEdgesChangeBase] = useEdgesState(initialEdges)
+
+  // Wiring decides which tabs are shown. Edges are re-set on every power update,
+  // so watch only the set of edge ids, and wait for the saves to land first.
+  const { refresh: refreshSetup } = useSetup()
+  const edgeKey = edges.map(e => e.id).sort().join('|')
+  const lastEdgeKey = useRef<string | null>(null)
+  useEffect(() => {
+    if (lastEdgeKey.current === null || lastEdgeKey.current === edgeKey) {
+      lastEdgeKey.current = edgeKey
+      return
+    }
+    lastEdgeKey.current = edgeKey
+    const t = setTimeout(refreshSetup, 1000)
+    return () => clearTimeout(t)
+  }, [edgeKey, refreshSetup])
   const [gridModalOpen, setGridModalOpen] = useState(false)
   const [editNode, setEditNode] = useState<Node | null>(null)
   const [nodeMenu, setNodeMenu] = useState<{ node: Node; x: number; y: number } | null>(null)
@@ -679,6 +733,7 @@ function Topology() {
       const d = msg.data as { productName?: string; vendorName?: string }
       const name = [d.vendorName, d.productName].filter(Boolean).join(' ')
       addToast(`New device commissioned: ${name || 'Unknown device'}`)
+      refreshSetup()
       return
     }
 
@@ -687,13 +742,13 @@ function Topology() {
     // shapes share a path. Accumulate per measured endpoint first, then apply the
     // whole batch in a single setNodes / setEdges pass — one render per frame
     // instead of one render per attribute.
-    type AttrEntry = { nodeId: number; endpointId: number; clusterId: number; attributeId: number; value: number }
+    type AttrEntry = { nodeId: number; endpointId: number; clusterId: number; attributeId: number; value: number | null }
     const entries: AttrEntry[] = msg.type === 'attribute_batch'
       ? (msg.data as AttrEntry[])
       : [msg.data as AttrEntry]
 
     const powerByKey = new Map<string, PowerMeasurement>()
-    const batteryByKey = new Map<string, number>()
+    const batteryByKey = new Map<string, number | null>()
     for (const d of entries) {
       const key = `${d.nodeId}:${d.endpointId}`
       const pm = powerFromAttribute(d.clusterId, d.attributeId, d.value)
@@ -711,13 +766,14 @@ function Topology() {
       if (!power && battery === undefined) return n
       const standbyW = standbyByNodeId.current.get(n.id)
       const status = power?.power !== undefined && standbyW !== undefined ? loadStatus(power.power, standbyW) : undefined
+      const powerDropped = power !== undefined && 'power' in power && power.power === undefined
       return {
         ...n,
         data: {
           ...n.data,
           ...(power ? { power: { ...(n.data.power ?? {}), ...power } } : {}),
-          ...(battery !== undefined ? { batteryPercent: battery } : {}),
-          ...(status ? { status } : {}),
+          ...(battery !== undefined ? { batteryPercent: battery ?? undefined } : {}),
+          ...(status || powerDropped ? { status } : {}),
         },
       }
     }))
@@ -728,7 +784,7 @@ function Topology() {
       const powerByRfId = new Map<string, PowerMeasurement>()
       for (const n of getNodes()) {
         const power = powerByKey.get(`${n.data.nodeId}:${n.data.endpointId}`)
-        if (power && power.power !== undefined) powerByRfId.set(n.id, power)
+        if (power && 'power' in power) powerByRfId.set(n.id, power)
       }
       if (powerByRfId.size > 0) {
         const subCuIds = subCuIdsOf(getNodes())
@@ -740,12 +796,14 @@ function Topology() {
           if (!power) return e
           const standbyW = standbyByNodeId.current.get(meteredId)
           const idle = standbyW !== undefined && loadStatus(power.power, standbyW) !== 'running'
-          const kw = edgeKw(e, meteredId, power.power!)
+          if (power.power === undefined)
+            return { ...e, data: { ...(e.data ?? {}), kw: undefined, meteredKw: undefined, idle: false } }
+          const kw = edgeKw(e, meteredId, power.power)
           return { ...e, data: { ...(e.data ?? {}), kw, meteredKw: kw, idle } }
         }), subCuIds))
       }
     }
-  }, [addToast, setNodes, setEdges, getNodes])
+  }, [addToast, setNodes, setEdges, getNodes, refreshSetup])
 
   const wsState = useWebSocket(handleWsMessage)
 
@@ -1006,9 +1064,11 @@ function Topology() {
         // Untrained appliances count as standby 0. Profiles saved before the firmware
         // reported 0 for a 0-5 W idle carry the 2.5 W band centre; treat that as 0 too.
         const standbyMap = new Map<string, number>()
+        const applianceByNode = new Map<string, string>()
         for (const p of profileData.appliances ?? []) {
           const w = p.trained ? (p.standby_w ?? 0) : 0
           standbyMap.set(p.graph_id, w <= STANDBY_BAND_HALF_W ? 0 : w)
+          if (p.device) applianceByNode.set(p.graph_id, applianceSummary(p.device))
         }
         standbyByNodeId.current = standbyMap
 
@@ -1024,6 +1084,7 @@ function Topology() {
             (acc, v) => batteryPercentFromAttribute(v.clusterId, v.attributeId, v.value) ?? acc, undefined)
           const standbyW = standbyMap.get(n.id)
           const status = standbyW !== undefined ? loadStatus(power.power, standbyW) : undefined
+          const appliance = applianceByNode.get(n.id)
           return {
             id: n.id,
             type: typeof n.settings?.type === 'string' ? n.settings.type as string : undefined,
@@ -1040,6 +1101,7 @@ function Topology() {
               ...(batteryPercent !== undefined ? { batteryPercent } : {}),
               ...(standbyW !== undefined ? { standbyW } : {}),
               ...(status ? { status } : {}),
+              ...(appliance ? { appliance } : {}),
               settings: n.settings ?? {},
             },
           }
@@ -1215,10 +1277,17 @@ function Topology() {
   )
 }
 
+function LiveCostProvider({ children }: { children: ReactNode }) {
+  const live = useLiveCost()
+  return <LiveCostContext.Provider value={live}>{children}</LiveCostContext.Provider>
+}
+
 export default () => (
   <ReactFlowProvider>
     <DnDProvider>
-      <Topology />
+      <LiveCostProvider>
+        <Topology />
+      </LiveCostProvider>
     </DnDProvider>
   </ReactFlowProvider>
 );

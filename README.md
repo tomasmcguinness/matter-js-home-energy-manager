@@ -8,6 +8,9 @@ It works in four steps:
 2. Logs **1-minute power** for every meter in the home's electrical topology, then rolls it up to hourly.
 3. Forecasts **solar** (forecast.solar), **consumption** and **surplus**. Surplus comes from an on-device regression on the solar forecast.
 4. Learns **appliance profiles** and schedules each appliance's run window against the predicted surplus.
+   An appliance can be linked to a Matter dishwasher or laundry washer. Its operational state then bounds each cycle, and profiles are learned per program.
+
+Optionally, it also acts as an **OpenADR 3.1 VEN** and reports the day's demand forecast to a VTN (Settings → OpenADR).
 
 The React UI (node-graph topology editor, power charts, forecasts, schedule) is the firmware's UI, nearly unchanged.
 
@@ -75,8 +78,12 @@ series/<stream>/<date>.ndjson   1-min power, one {"t":unix,"w":watts} line per m
 hourly/<stream>/<date>.json     hourly rollups
 forecast/{solar,consumption,surplus}/<date>.json
 models/surplus-model.json, models/profile-<node>.json
+appliance/state-<node>/<date>.ndjson   linked appliance device state per minute
+appliance/programs-<node>.json      an appliance's program catalogue
 tariff/{tariff,price}/<date>.json   96 x 15-min slots
 cache/{cost,split}/<date>.json      derived, rebuildable (MCP recompute_days)
+logs/subs/<date>.ndjson         Matter subscription events (/api/diagnostics)
+state/                          price-forecast, usage-history, openadr-config, openadr-ids
 config/nodes.json, config/devices.json
 matter/                         matter.js fabric + peer storage
 ```
@@ -93,7 +100,7 @@ The stream ids are:
 npm run import-sd -- /path/to/sdcard --littlefs /path/to/littlefs-dump
 ```
 
-The importer converts the firmware's binary files (`grid-*`, `node-*`, `nodeh-*`, `soc-*`, forecasts, `surplus-model`, `profile-*`, `tariff-*`, `price-*`), the cost and split caches, `nodes.json` and `devices.json`.
+The importer converts the firmware's binary files (`grid-*`, `node-*`, `nodeh-*`, `soc-*`, `state-*`, forecasts, `surplus-model`, `profile-*` (versions 1 to 3), `programs-*`, `tariff-*`, `price-*`, `price-forecast`), the cost and split caches, `nodes.json` and `devices.json`.
 
 This copies data only. To keep the devices too, move the fabric (next section).
 
@@ -153,7 +160,8 @@ server/src/
   matter/controller.ts             matter.js controller: commission, interview, subscriptions, ECM window
   domain/                          valueCache, topology, deviceRegistry, powerLogger, energy (cost/split/battery ledger),
                                    forecasting (consumption + surplus regression), appliances (profiles + scheduler),
-                                   tariff (Commodity Tariff/Price), solarForecast, jobs (02:00 / midnight)
+                                   tariff (Commodity Tariff/Price), priceForecast, solarForecast, jobs (02:00 / midnight),
+                                   applianceState (linked appliance devices), subscriptionLog, openAdr (VEN)
   storage/                         interfaces + JSON implementation
   api/                             Fastify routes (same paths/shapes as the firmware), /ws, /mcp
   tools/importSd.ts                firmware SD importer
@@ -171,3 +179,4 @@ ui/                                React 19 + Vite + xyflow (from firmware/html_
 - `/api/factory-reset` wipes the data dir and exits. Run the server under a supervisor (systemd, Docker `restart:`) so it comes back.
 - The ESP-only `/debug/mdns`, `/debug/ping6` and `/debug/routes6` routes are gone. `/debug/files` browses the JSON store.
 - The forecast.solar site comes from configuration instead of being hardcoded.
+- The OpenADR VEN uses `fetch` and MQTT.js (`mqtt`) instead of esp_http_client and esp-mqtt. `/api/diagnostics` reports the Node process's memory instead of the ESP32's heap.

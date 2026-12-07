@@ -93,7 +93,7 @@ export class Topology extends EventEmitter {
         const eid = n.settings.endpointId
         if (withValues && typeof nid === 'number' && typeof eid === 'number') {
           const vals = snap
-            .filter(v => v.nodeId === nid && v.endpointId === eid)
+            .filter(v => v.valid && v.nodeId === nid && v.endpointId === eid)
             .map(v => ({ clusterId: v.clusterId, attributeId: v.attributeId, value: v.value }))
           if (vals.length) out.values = vals
         }
@@ -241,7 +241,7 @@ export class Topology extends EventEmitter {
 
   /**
    * Appliances: the non-board end of any edge touching a distribution board,
-   * except the grid meter and grid/solar/battery handles (port of
+   * except the grid meter and grid/solar/battery/tariff handles (port of
    * enumerate_appliances). Max 32, first-seen order.
    */
   appliances(): ApplianceInfo[] {
@@ -261,6 +261,7 @@ export class Topology extends EventEmitter {
       } else continue
       if (other === GRID_NODE_ID) continue
       if (handle && (handle.startsWith('grid') || handle.startsWith('solar') || handle.startsWith('battery'))) continue
+      if (handle === 'tariff') continue // the tariff source meters nothing
       if (!isSafeToken(other)) continue
       if (out.some(a => a.graphId === other)) continue
       if (out.length >= 32) break
@@ -269,8 +270,36 @@ export class Topology extends EventEmitter {
     return out
   }
 
+  /** settings.excludeFromLearning: training skips it and leaves any existing profile as it is. */
+  isExcludedFromLearning(graphId: string): boolean {
+    return this.findNode(graphId)?.settings.excludeFromLearning === true
+  }
+
+  /**
+   * settings.excludeFromScheduling marks a non-deferrable appliance (a hob, an
+   * oven). One that isn't learned has no profile to place, so excluding it from
+   * learning excludes it from scheduling too.
+   */
   isExcludedFromScheduling(graphId: string): boolean {
-    return this.findNode(graphId)?.settings.excludeFromScheduling === true
+    return this.findNode(graphId)?.settings.excludeFromScheduling === true || this.isExcludedFromLearning(graphId)
+  }
+
+  /**
+   * Matter appliance devices linked to appliance nodes: settings.device =
+   * {nodeId, endpointId, deviceType, label}. The meter (settings.nodeId /
+   * endpointId) stays the source of power; the link adds operational state,
+   * program and phase.
+   */
+  applianceLinks(): { graphId: string; nodeId: number; endpointId: number; deviceType: number }[] {
+    const out: { graphId: string; nodeId: number; endpointId: number; deviceType: number }[] = []
+    for (const n of this.#nodes) {
+      const d = n.settings.device as Record<string, unknown> | undefined
+      if (!d || typeof d !== 'object') continue
+      if (typeof d.nodeId !== 'number' || typeof d.endpointId !== 'number') continue
+      if (!isSafeToken(n.id)) continue
+      out.push({ graphId: n.id, nodeId: d.nodeId, endpointId: d.endpointId, deviceType: typeof d.deviceType === 'number' ? d.deviceType : 0 })
+    }
+    return out
   }
 
   /** The Matter node/endpoint wired to the CU's `tariff` handle, if any. */
@@ -294,12 +323,19 @@ export class Topology extends EventEmitter {
     return undefined
   }
 
-  /** Matter endpoints already claimed by a graph node. */
-  usedEndpoints(): { nodeId: number; endpointId: number }[] {
+  /**
+   * Matter endpoints already claimed by a graph node: as a meter
+   * (settings.nodeId/endpointId), or with role "device" as an appliance's linked
+   * device (settings.device), so one endpoint can be both an appliance's meter
+   * and its device.
+   */
+  usedEndpoints(role: 'meter' | 'device' = 'meter'): { nodeId: number; endpointId: number }[] {
     const out: { nodeId: number; endpointId: number }[] = []
     for (const n of this.#nodes) {
-      const nid = n.settings.nodeId
-      const eid = n.settings.endpointId
+      const claim = (role === 'device' ? n.settings.device : n.settings) as Record<string, unknown> | undefined
+      if (!claim || typeof claim !== 'object') continue
+      const nid = claim.nodeId
+      const eid = claim.endpointId
       if (typeof nid === 'number' && typeof eid === 'number') out.push({ nodeId: nid, endpointId: eid })
     }
     return out

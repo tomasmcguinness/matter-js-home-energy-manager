@@ -67,6 +67,8 @@ export class PowerLogger {
     private storage: Storage,
     private topology: Topology,
     private values: ValueCache,
+    /** Runs in each flush, after the minute's power is written (linked appliance state). */
+    private onFlush: () => Promise<void> = async () => {},
   ) {}
 
   start(): void {
@@ -125,6 +127,9 @@ export class PowerLogger {
         log.warn('power', `Cannot write minute for ${p.info.graphId}: ${(e as Error).message}`)
       }
     }
+    // Linked appliance devices log their state alongside the minute's power.
+    await this.onFlush().catch(e => log.warn('power', `Appliance state log failed: ${(e as Error).message}`))
+    // Pick up topology edits for the next minute.
     this.refreshStreams()
   }
 

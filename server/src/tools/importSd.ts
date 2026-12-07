@@ -10,13 +10,18 @@
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ApplianceProfile, PowerRecord, Storage, SurplusModel, TariffDay } from '../storage/types.js'
+import type { ApplianceProfile, ApplianceStateRecord, PowerRecord, Storage, SurplusModel, TariffDay } from '../storage/types.js'
 import { GRID_STREAM, TARIFF_SLOTS, nodeStream, socStream } from '../storage/types.js'
 
 const SURPLUS_MODEL_MAGIC = 0x53524d31 // "SRM1"
 const PROFILE_MAGIC = 0x41505231 // "APR1"
 const SURPLUS_MODEL_SIZE = 1116
 const PROFILE_SIZE = 36
+const PROFILE_V2_SIZE = 92 // up to program_entries
+const PROFILE_V3_SIZE = 416
+const PROGRAM_ENTRY_SIZE = 40
+const PRICE_FORECAST_MAGIC = 0x31434650 // "PFC1"
+const INT64_MAX = 2n ** 63n - 1n
 const TARIFF_HEADER = 8
 const INT64_MIN = -(2n ** 63n)
 
@@ -47,9 +52,71 @@ export function parseSurplusModel(buf: Buffer): SurplusModel | null {
   return { version: 1, usableDays: buf.readUInt16LE(6), trainedUnix: buf.readUInt32LE(8), a, b, n }
 }
 
-/** appliance_profile_t (appliance_profile.h), 36 bytes. */
+/**
+ * appliance_profile_t (appliance_profile.h), natural alignment: 36 bytes in
+ * version 1; version 2 adds the dow_* arrays (92 bytes); version 3 the
+ * per-program entries (416 bytes, 40 per program from offset 96).
+ */
 export function parseApplianceProfile(buf: Buffer): ApplianceProfile | null {
   if (buf.length < PROFILE_SIZE || buf.readUInt32LE(0) !== PROFILE_MAGIC) return null
+  const version = buf.readUInt16LE(4)
+  const base = parseProfileV1(buf)
+  if (version < 2 || buf.length < PROFILE_V2_SIZE) return base
+  const u16s = (off: number) => Array.from({ length: 7 }, (_, i) => buf.readUInt16LE(off + i * 2))
+  const p: ApplianceProfile = {
+    ...base,
+    version: 2,
+    dowDays: u16s(36),
+    dowRuns: u16s(50),
+    dowEnergyMwh: Array.from({ length: 7 }, (_, i) => buf.readUInt32LE(64 + i * 4)),
+  }
+  if (version < 3 || buf.length < PROFILE_V3_SIZE) return p
+  const entries = Math.min(buf.readUInt8(92), 8)
+  p.version = 3
+  p.programs = []
+  for (let i = 0; i < entries; i++) {
+    const o = 96 + i * PROGRAM_ENTRY_SIZE
+    p.programs.push({
+      programId: buf.readUInt8(o),
+      runs: buf.readUInt16LE(o + 2),
+      avgPowerMw: buf.readInt32LE(o + 4),
+      stdPowerMw: buf.readInt32LE(o + 8),
+      avgLenMin: buf.readUInt32LE(o + 12),
+      stdLenMin: buf.readUInt32LE(o + 16),
+      avgEnergyMwh: buf.readUInt32LE(o + 20),
+      dowRuns: u16s(o + 24),
+    })
+  }
+  return p
+}
+
+/** appliance_state_record_t[]: { uint32 unix_minute; uint8 op_state, program_id, phase, flags }, 8 bytes each. */
+export function parseApplianceStateRecords(buf: Buffer): ApplianceStateRecord[] {
+  const out: ApplianceStateRecord[] = []
+  for (let off = 0; off + 8 <= buf.length; off += 8) {
+    out.push({
+      t: buf.readUInt32LE(off),
+      op: buf.readUInt8(off + 4),
+      program: buf.readUInt8(off + 5),
+      phase: buf.readUInt8(off + 6),
+      reachable: (buf.readUInt8(off + 7) & 0x01) !== 0,
+    })
+  }
+  return out
+}
+
+/** price-forecast: { u32 magic; u16 currency; u8 decimals; u8 unit } + { i64 start, end (INT64_MAX = open), price }[]. */
+export function parsePriceForecast(buf: Buffer) {
+  if (buf.length < 8 || buf.readUInt32LE(0) !== PRICE_FORECAST_MAGIC) return null
+  const periods: { start: number; end: number | null; price: number }[] = []
+  for (let off = 8; off + 24 <= buf.length && periods.length < 1024; off += 24) {
+    const end = buf.readBigInt64LE(off + 8)
+    periods.push({ start: Number(buf.readBigInt64LE(off)), end: end === INT64_MAX ? null : Number(end), price: Number(buf.readBigInt64LE(off + 16)) })
+  }
+  return { currency: buf.readUInt16LE(4), decimals: buf.readUInt8(6), unit: buf.readUInt8(7), periods }
+}
+
+function parseProfileV1(buf: Buffer): ApplianceProfile {
   return {
     version: 1,
     windowDays: buf.readUInt16LE(6),
@@ -81,6 +148,9 @@ export type FirmwareFile =
   | { kind: 'forecast'; forecast: 'solar' | 'consumption' | 'surplus'; date: string }
   | { kind: 'surplus-model' }
   | { kind: 'profile'; graphId: string }
+  | { kind: 'programs'; graphId: string }
+  | { kind: 'state'; graphId: string; date: string }
+  | { kind: 'price-forecast' }
   | { kind: 'tariff'; tariff: 'tariff' | 'price'; date: string }
   | { kind: 'cache'; cache: 'cost' | 'split'; date: string }
   | { kind: 'graph' }
@@ -93,9 +163,14 @@ export function classify(name: string): FirmwareFile | null {
   if (name === 'nodes.json') return { kind: 'graph' }
   if (name === 'devices.json') return { kind: 'devices' }
   if (name === 'surplus-model') return { kind: 'surplus-model' }
+  if (name === 'price-forecast') return { kind: 'price-forecast' }
   if (name.startsWith('profile-')) {
     const id = name.slice(8)
     return id ? { kind: 'profile', graphId: id } : null
+  }
+  if (name.startsWith('programs-')) {
+    const id = name.slice(9)
+    return id ? { kind: 'programs', graphId: id } : null
   }
   if (name.length < 11) return null
   const date = name.slice(-10)
@@ -125,6 +200,7 @@ export function classify(name: string): FirmwareFile | null {
   if ((id = sub('nodeh-'))) return { kind: 'hourly', stream: nodeStream(id), date }
   if ((id = sub('node-'))) return { kind: 'minutes', stream: nodeStream(id), date }
   if ((id = sub('soc-'))) return { kind: 'minutes', stream: socStream(id), date }
+  if ((id = sub('state-'))) return { kind: 'state', graphId: id, date }
   return null
 }
 
@@ -177,6 +253,36 @@ export async function importDirs(storage: Storage, dirs: string[], opts: { overw
           else {
             await storage.models.putProfile(f.graphId, p)
             bump('profile')
+          }
+          break
+        }
+        case 'programs': {
+          let labels: unknown
+          try {
+            labels = JSON.parse(buf.toString('utf8'))
+          } catch {
+            labels = null
+          }
+          if (!Array.isArray(labels)) report.skipped.push(`${name} (not a JSON array)`)
+          else {
+            await storage.appliances.putPrograms(f.graphId, labels.map(l => (typeof l === 'string' ? l : '')))
+            bump('programs')
+          }
+          break
+        }
+        case 'state': {
+          // The state log is append-only, so a day already logged here is kept even with --overwrite.
+          if (await storage.appliances.readState(f.graphId, f.date)) break
+          await storage.appliances.appendState(f.graphId, parseApplianceStateRecords(buf))
+          bump('state')
+          break
+        }
+        case 'price-forecast': {
+          const pf = parsePriceForecast(buf)
+          if (!pf) report.skipped.push(`${name} (bad header)`)
+          else {
+            await storage.documents.put('price-forecast', pf)
+            bump('price-forecast')
           }
           break
         }

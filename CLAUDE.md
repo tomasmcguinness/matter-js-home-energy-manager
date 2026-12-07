@@ -79,6 +79,16 @@ The UI models the home's **electrical topology**: power flow, not data flow. The
 - Each appliance's learned run (average power × ⌈length⌉ hours) slides over the hourly surplus. The largest energy is placed first, and each placement is subtracted from the remaining surplus.
 - Dishwashers and washers are **delay-start only**: never pause them mid-cycle.
 
+### Linked appliance devices and OpenADR
+
+- An appliance node's `settings.device` links it to a Matter dishwasher or laundry washer (`topology.applianceLinks()`); `/api/devices/endpoints?role=device` counts those claims instead of meter claims.
+  - `ApplianceStateService` turns the device's Operational State and mode reports into a per-minute state log and a program catalogue (ids are stable indexes into the catalogue, not the device's mode values).
+  - With a state log, training bounds cycles by the operational state and learns per-program stats (profile version 3). `pickProgram` sizes the run: the selected program today, else the weekday's most run, else all cycles; a program needs 3 runs.
+- Cost model 2: grid energy held in the battery carries its cost (ledger `gk`/`gc`), so battery discharge is costed at what it was charged at, over 90 % round-trip.
+- `/api/data/daily-energy` and `/api/cost/slots` are served from the usage history, refreshed every 5 minutes in the background; they answer `building:true` until the first refresh.
+- The price forecast (Commodity Price `priceForecast`) fills blank tariff slots; recorded past slots are never overwritten except through `PUT /api/tariff/recorded`.
+- `domain/openAdr.ts` is a port of the firmware's VEN state machine (fetch + MQTT.js). Its config and ids live in documents `openadr-config` and `openadr-ids`.
+
 ### Conventions
 
 - Error responses are `text/plain` with a status code, like esp_http_server. Success bodies are JSON.

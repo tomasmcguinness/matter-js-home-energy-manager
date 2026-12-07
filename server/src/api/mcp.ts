@@ -70,7 +70,8 @@ export function buildMcpServer(hems: Hems): McpServer {
     {
       description:
         'Energy per node per day (kWh, raw sign: + = into the node), with cost and each load\'s solar/grid ' +
-        'split where available. Today is included and is partial.',
+        'split where available. Today is included, is partial and can be up to 5 minutes old. ' +
+        'building=true means the history is still being generated: retry shortly.',
       inputSchema: { days: z.number().int().min(1).max(60).optional().describe('Days back from today, default 7.') },
       annotations: ro,
     },
@@ -111,13 +112,15 @@ export function buildMcpServer(hems: Hems): McpServer {
     {
       description:
         "The suggested run window for each appliance on a day, from sliding its learned cycle across that " +
-        "day's surplus forecast. Defaults to tomorrow.",
+        "day's surplus forecast. For an appliance linked to a Matter appliance device, program says which " +
+        "program's profile was used and program_source why (selected on the machine, most run on that " +
+        'weekday, or all cycles). Defaults to tomorrow.',
       inputSchema: { date: dateArg },
       annotations: ro,
     },
     async ({ date }) => {
       const d = pickDate(date, addDays(today(), 1))
-      return d ? ok(await scheduleJson(storage, topology, d)) : fail('date must be YYYY-MM-DD')
+      return d ? ok(await scheduleJson(storage, topology, d, hems.appliances)) : fail('date must be YYYY-MM-DD')
     },
   )
 
@@ -125,13 +128,20 @@ export function buildMcpServer(hems: Hems): McpServer {
     'get_appliance_profiles',
     {
       description:
-        'Learned usage profiles (standby power, program power and length) for one appliance, or all of them ' +
-        'when node_id is omitted.',
+        'Learned usage profiles (standby power, program power and length, and the average runs and energy ' +
+        'per weekday, Monday first) for one appliance, or all of them when node_id is omitted. Appliances ' +
+        "linked to a Matter appliance device also carry per-program stats and the device's live state " +
+        '(operational state, program, phase, countdown). excluded_from_learning=true means the appliance is no ' +
+        'longer trained or scheduled, so any figures are from before it was excluded.',
       inputSchema: { node_id: z.string().optional() },
       annotations: ro,
     },
     async ({ node_id }) =>
-      ok(node_id ? await applianceProfileJson(storage, node_id) : await allApplianceProfilesJson(storage, topology)),
+      ok(
+        node_id
+          ? await applianceProfileJson(storage, node_id, { topology, live: hems.appliances })
+          : await allApplianceProfilesJson(storage, topology, hems.appliances),
+      ),
   )
 
   server.registerTool(
@@ -180,7 +190,7 @@ export function buildMcpServer(hems: Hems): McpServer {
     {
       description:
         'Stored data files with their sizes, filtered by path prefix (e.g. series/grid, series/node-, ' +
-        'cache/split, forecast/solar) and/or by the date they are for. Returns at most 200.',
+        'appliance/state-, cache/split, forecast/solar) and/or by the date they are for. Returns at most 200.',
       inputSchema: { prefix: z.string().optional(), date: dateArg },
       annotations: ro,
     },
@@ -195,14 +205,15 @@ export function buildMcpServer(hems: Hems): McpServer {
     {
       description:
         'Discard the cached cost and solar/grid split for every day from from_date up to yesterday and rebuild ' +
-        'them from the logged minute data. Use after a fix to the split or tariff. Raw data is not touched.',
-      inputSchema: { from_date: z.string().describe('First day to rebuild, YYYY-MM-DD, at most 60 days back.') },
+        'them from the logged minute data. Use after a fix to the split or tariff. Raw data is not touched. ' +
+        'get_daily_energy catches up in the background shortly afterwards.',
+      inputSchema: { from_date: z.string().describe('First day to rebuild, YYYY-MM-DD, at most 90 days back.') },
       annotations: { readOnlyHint: false },
     },
     async ({ from_date }) => {
       if (!isValidDate(from_date)) return fail('from_date is required, as YYYY-MM-DD')
       const days = await hems.jobs.serial(() => hems.energy.recomputeFrom(from_date))
-      if (days < 0) return fail('from_date must be within the last 60 days')
+      if (days < 0) return fail('from_date must be within the last 90 days')
       return ok({ days_rebuilt: days })
     },
   )

@@ -38,13 +38,23 @@ export function registerForecastRoutes(app: FastifyInstance, hems: Hems): void {
     }
   })
 
+  /** Expected usage per appliance and the unmonitored remainder, plus the demand the OpenADR VEN reports. */
+  app.get('/api/forecast/usage', async (req, reply) => {
+    const d = dateOrToday(req)
+    const root = await hems.energy.usageForecastJson(d)
+    if (!root) return sendError(reply, 400, 'Bad date')
+    const vtn = await hems.openAdr.forecastDemandW(d)
+    if (vtn) root.vtn = { enabled: vtn.enabled, source: vtn.source, demand_w: vtn.w }
+    return root
+  })
+
   app.get('/api/appliance/profile', async (req, reply) => {
     const id = q(req).id
     if (!id) return sendError(reply, 400, 'Missing id')
-    return applianceProfileJson(storage, id)
+    return applianceProfileJson(storage, id, { topology, live: hems.appliances })
   })
 
-  app.get('/api/appliance/profiles', async () => allApplianceProfilesJson(storage, topology))
+  app.get('/api/appliance/profiles', async () => allApplianceProfilesJson(storage, topology, hems.appliances))
 
-  app.get('/api/schedule', async req => scheduleJson(storage, topology, dateOrTomorrow(req)))
+  app.get('/api/schedule', async req => scheduleJson(storage, topology, dateOrTomorrow(req), hems.appliances))
 }

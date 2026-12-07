@@ -30,6 +30,8 @@ import { asBuffer, nextCertificateIdFor, operationalGroupKey, type FirmwareFabri
 import type { DeviceRegistry, EndpointStructure } from '../domain/deviceRegistry.js'
 import type { TariffService } from '../domain/tariff.js'
 import type { ValueCache } from '../domain/valueCache.js'
+import { APPLIANCE_BEHAVIORS, type ApplianceStateService } from '../domain/applianceState.js'
+import { SubEvent, type SubscriptionLog } from '../domain/subscriptionLog.js'
 import {
   EPM_ACTIVE_CURRENT,
   EPM_ACTIVE_POWER,
@@ -76,7 +78,7 @@ const MIRRORED: Record<string, { cluster: number; attrs: Record<string, number> 
 }
 
 const TARIFF_ATTRS = ['tariffInfo', 'tariffUnit', 'dayEntries', 'tariffPeriods', 'tariffComponents', 'currentDay', 'nextDay']
-const PRICE_ATTRS = ['currency', 'tariffUnit', 'currentPrice']
+const PRICE_ATTRS = ['currency', 'tariffUnit', 'currentPrice', 'priceForecast']
 
 const toNum = (v: unknown): number | undefined =>
   typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : undefined
@@ -102,6 +104,12 @@ export class MatterController {
   #windowBusy = false
   /** Fires after a node is commissioned and interrogated. */
   onCommissioned?: (info: { nodeId: number; vendorName: string; productName: string }) => void
+  /** Linked appliance devices (Operational State, Mode, Reachable reports). */
+  appliances?: ApplianceStateService
+  /** Subscription diagnostics. */
+  subLog?: SubscriptionLog
+  /** Last connection state seen per node, for established/terminated events. */
+  #connected = new Map<number, boolean>()
 
   constructor(
     private config: MatterConfig,
@@ -299,10 +307,40 @@ export class MatterController {
     return [...out.values()].sort((a, b) => a.maybeNumber! - b.maybeNumber!)
   }
 
+  /** Whether a node has a live subscription right now. */
+  isConnected(nodeId: number): boolean {
+    return this.peer(nodeId)?.lifecycle.isConnected ?? false
+  }
+
+  /** Nodes with a live subscription. */
+  connectedNodes(): number[] {
+    const out: number[] = []
+    for (const peer of this.#server?.peers.commissioned ?? []) {
+      const id = MatterController.peerNodeId(peer)
+      if (id !== undefined && peer.lifecycle.isConnected) out.push(id)
+    }
+    return out
+  }
+
   private refreshStatus(): void {
     for (const peer of this.#server?.peers.commissioned ?? []) {
       const id = MatterController.peerNodeId(peer)
-      if (id !== undefined) this.registry.setSubscribed(id, peer.lifecycle.isConnected)
+      if (id === undefined) continue
+      const up = peer.lifecycle.isConnected
+      this.registry.setSubscribed(id, up)
+      const was = this.#connected.get(id) ?? false
+      if (up === was) continue
+      this.#connected.set(id, up)
+      if (up) {
+        this.subLog?.record(id, SubEvent.ESTABLISHED)
+        // Values reported before the drop were invalidated; re-read what matter.js holds.
+        this.seedPeer(peer)
+      } else {
+        // As the firmware does when a subscription ends: what the cache holds is
+        // no longer live, so pages and loggers stop treating it as current.
+        this.subLog?.record(id, SubEvent.TERMINATED)
+        this.values.invalidateNode(id)
+      }
     }
   }
 
@@ -313,7 +351,7 @@ export class MatterController {
   }
 
   private seedEndpoint(endpoint: Endpoint): void {
-    for (const behaviorId of [...Object.keys(MIRRORED), 'commodityTariff', 'commodityPrice']) {
+    for (const behaviorId of [...Object.keys(MIRRORED), 'commodityTariff', 'commodityPrice', ...APPLIANCE_BEHAVIORS]) {
       this.onUpdate(endpoint, behaviorId, undefined)
     }
   }
@@ -331,9 +369,16 @@ export class MatterController {
       const now = nowUnix()
       for (const [attr, attrId] of Object.entries(mirrored.attrs)) {
         if (properties && !properties.includes(attr)) continue
-        const v = toNum(state[attr])
+        const raw = state[attr]
+        const v = toNum(raw)
         if (v !== undefined) this.values.set(nodeId, endpointId, mirrored.cluster, attrId, v, now)
+        // A null report (e.g. the meter can't measure right now) drops the old value.
+        else if (raw === null && properties) this.values.invalidate(nodeId, endpointId, mirrored.cluster, attrId)
       }
+      return
+    }
+    if (APPLIANCE_BEHAVIORS.includes(behaviorId)) {
+      this.appliances?.onState(nodeId, endpointId, behaviorId, state, properties)
       return
     }
     const pick = (names: string[]) => {
@@ -435,6 +480,8 @@ export class MatterController {
     if (!peer) return
     await peer.decommission()
     this.values.forgetNode(nodeId)
+    this.#connected.delete(nodeId)
+    this.subLog?.record(nodeId, SubEvent.REMOVED)
   }
 
   /** Forget a node locally without talking to it (it is offline or unreachable). */
@@ -442,6 +489,8 @@ export class MatterController {
     const peer = this.peer(nodeId)
     if (peer) await peer.delete()
     this.values.forgetNode(nodeId)
+    this.#connected.delete(nodeId)
+    this.subLog?.record(nodeId, SubEvent.REMOVED)
   }
 
   /** Remove a node: decommission if reachable, else forget it locally. */
