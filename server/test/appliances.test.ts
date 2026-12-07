@@ -38,6 +38,24 @@ describe('appliance profile', () => {
   })
 })
 
+describe('appliance standby', () => {
+  it('is not learned from the overflow band when the appliance mostly runs above 2 kW', async () => {
+    const { storage } = await tmpStorage()
+    const today = '2026-12-07'
+    freezeAt(today, 3)
+    // A heat pump in winter: 2.5 kW for 20 hours a day, idling at 30 W for the other 4.
+    for (let d = 1; d <= 5; d++) {
+      const date = addDays(today, -d)
+      const recs: PowerRecord[] = []
+      for (let m = 0; m < 1440; m++) recs.push({ t: dayStart(date) + m * 60, mw: m < 20 * 60 ? 2_500_000 : 30_000 })
+      await storage.series.writeMinutes(nodeStream('heat_pump'), date, recs)
+    }
+    await trainApplianceProfile(storage, 'heat_pump', 30)
+    const p = await storage.models.getProfile('heat_pump')
+    expect(p!.standbyMw).toBe(32_000) // the 30-35 W band (integer centre, as on the firmware), not the >2 kW overflow bin
+  })
+})
+
 describe('scheduler', () => {
   it('places the run where it captures the most surplus', async () => {
     const { storage } = await tmpStorage()
