@@ -156,6 +156,15 @@ export interface Graph {
   edges: GraphEdge[]
 }
 
+/** One entry of the Descriptor TagList (Matter SemanticTagStruct). */
+export interface SemanticTag {
+  /** Vendor id of a manufacturer-specific namespace; absent for a standard one. */
+  mfgCode?: number
+  namespaceId: number
+  tag: number
+  label?: string
+}
+
 export interface DeviceEndpoint {
   endpointId: number
   parentEndpointId?: number
@@ -164,6 +173,8 @@ export interface DeviceEndpoint {
   hasDem: boolean
   deviceTypes: number[]
   parts: number[]
+  /** Descriptor TagList; absent when the endpoint has none (or predates tag reading). */
+  tags?: SemanticTag[]
 }
 
 export interface DeviceRecord {

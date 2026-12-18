@@ -10,6 +10,17 @@ export type Endpoint = {
   hasDem?: boolean
   deviceTypes: number[]
   parts: number[]
+  tags?: SemanticTag[]
+}
+
+/** A Descriptor TagList entry; namespace and name are filled in for standard tags. */
+export type SemanticTag = {
+  mfgCode?: number
+  namespaceId: number
+  tag: number
+  label?: string
+  namespace?: string
+  name?: string
 }
 
 export type Device = {
@@ -39,6 +50,19 @@ function epLabel(ep: Endpoint): string {
   if (ep.label) return ep.label
   if (ep.deviceTypes.length > 0) return deviceTypeName(ep.deviceTypes[0])
   return `EP${ep.endpointId}`
+}
+
+const hex2 = (n: number) => `0x${n.toString(16).toUpperCase().padStart(2, '0')}`
+
+function tagText(t: SemanticTag): string {
+  const value = t.label || t.name || hex2(t.tag)
+  return `${t.namespace ?? `NS ${hex2(t.namespaceId)}`}: ${value}`
+}
+
+function tagTitle(t: SemanticTag): string {
+  const vendor = t.mfgCode !== undefined ? `vendor 0x${t.mfgCode.toString(16).toUpperCase().padStart(4, '0')}, ` : ''
+  const name = t.label && t.name ? ` (${t.name})` : ''
+  return `${vendor}namespace ${hex2(t.namespaceId)}, tag ${hex2(t.tag)}${name}`
 }
 
 function EndpointBox({ ep }: { ep: Endpoint }) {
@@ -75,6 +99,20 @@ function EndpointBox({ ep }: { ep: Endpoint }) {
               DEM
             </span>
           )}
+        </div>
+      )}
+      {ep.tags && ep.tags.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, padding: '3px 10px' }}>
+          <span style={{ fontSize: '0.73rem', color: '#666', whiteSpace: 'nowrap' }}>TagList</span>
+          {ep.tags.map((t, i) => (
+            <span key={i} style={{
+              background: '#6a1b9a', color: '#fff',
+              borderRadius: 10, padding: '1px 7px',
+              fontSize: '0.71rem', whiteSpace: 'nowrap',
+            }} title={tagTitle(t)}>
+              {tagText(t)}
+            </span>
+          ))}
         </div>
       )}
     </div>

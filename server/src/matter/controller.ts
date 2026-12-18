@@ -28,6 +28,7 @@ import { FabricAuthority, FabricBuilder, FabricManager } from '@matter/protocol'
 import { FabricId, ManualPairingCodeCodec, QrPairingCodeCodec } from '@matter/types'
 import { asBuffer, nextCertificateIdFor, operationalGroupKey, type FirmwareFabric } from './fabricImport.js'
 import type { DeviceRegistry, EndpointStructure } from '../domain/deviceRegistry.js'
+import type { SemanticTag } from '../storage/types.js'
 import type { TariffService } from '../domain/tariff.js'
 import type { ValueCache } from '../domain/valueCache.js'
 import { APPLIANCE_BEHAVIORS, type ApplianceStateService } from '../domain/applianceState.js'
@@ -84,6 +85,19 @@ const PRICE_ATTRS = ['currency', 'tariffUnit', 'currentPrice', 'priceForecast']
 
 const toNum = (v: unknown): number | undefined =>
   typeof v === 'number' ? v : typeof v === 'bigint' ? Number(v) : undefined
+
+/** One Descriptor TagList entry (SemanticTagStruct), or nothing if it is malformed. */
+function toSemanticTag(raw: unknown): SemanticTag[] {
+  const t = (raw ?? {}) as Record<string, unknown>
+  const namespaceId = toNum(t.namespaceId)
+  const tag = toNum(t.tag)
+  if (namespaceId === undefined || tag === undefined) return []
+  const out: SemanticTag = { namespaceId, tag }
+  const mfgCode = toNum(t.mfgCode)
+  if (mfgCode !== undefined) out.mfgCode = mfgCode
+  if (typeof t.label === 'string' && t.label) out.label = t.label
+  return [out]
+}
 
 /** Decode a QR ("MT:...") or manual (11/21-digit) pairing code. */
 export function parsePairingCode(code: string): { passcode: number; discriminator?: number; shortDiscriminator?: number } {
@@ -478,6 +492,7 @@ export class MatterController {
         deviceTypes,
         serverClusters: Array.isArray(d.serverList) ? d.serverList.map(Number) : [],
         parts: Array.isArray(d.partsList) ? d.partsList.map(Number) : [],
+        tags: Array.isArray(d.tagList) ? d.tagList.flatMap(t => toSemanticTag(t)) : [],
       })
     }
     await this.registry.upsertFromInterrogation(nodeId, info, endpoints)

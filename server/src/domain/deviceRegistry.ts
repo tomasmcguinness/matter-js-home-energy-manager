@@ -1,7 +1,8 @@
 // Registry of commissioned Matter devices and their endpoint structure (port of
 // managers/device_manager.cpp). Persisted via ConfigStore as devices.json.
 
-import type { ConfigStore, DeviceEndpoint, DeviceRecord } from '../storage/types.js'
+import type { ConfigStore, DeviceEndpoint, DeviceRecord, SemanticTag } from '../storage/types.js'
+import { describeTag } from './semanticTags.js'
 
 export const DT_AGGREGATOR = 0x000e
 export const DT_POWER_SOURCE = 0x0011
@@ -17,6 +18,7 @@ export interface EndpointStructure {
   deviceTypes: number[]
   serverClusters: number[]
   parts: number[]
+  tags: SemanticTag[]
 }
 
 export class DeviceRegistry {
@@ -91,14 +93,18 @@ export class DeviceRegistry {
     dev.vendorName = info.vendorName
     dev.productName = info.productName
     const prev = new Map(dev.endpoints.map(e => [e.endpointId, e]))
-    dev.endpoints = endpoints.map(s => ({
-      endpointId: s.endpointId,
-      label: s.label,
-      included: prev.get(s.endpointId)?.included ?? false,
-      hasDem: s.serverClusters.includes(DEM_CLUSTER),
-      deviceTypes: [...new Set(s.deviceTypes)],
-      parts: [...new Set(s.parts)],
-    }))
+    dev.endpoints = endpoints.map(s => {
+      const ep: DeviceEndpoint = {
+        endpointId: s.endpointId,
+        label: s.label,
+        included: prev.get(s.endpointId)?.included ?? false,
+        hasDem: s.serverClusters.includes(DEM_CLUSTER),
+        deviceTypes: [...new Set(s.deviceTypes)],
+        parts: [...new Set(s.parts)],
+      }
+      if (s.tags.length) ep.tags = s.tags
+      return ep
+    })
     resolveParents(dev.endpoints)
     await this.persist()
   }
@@ -152,6 +158,7 @@ export class DeviceRegistry {
             deviceTypes: e.deviceTypes,
             parts: e.parts,
           })
+          if (e.tags?.length) o.tags = e.tags.map(describeTag)
           return o
         }),
       })),

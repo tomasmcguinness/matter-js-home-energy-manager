@@ -59,8 +59,10 @@ let devices: Device[] = [
     endpoints: [
       { endpointId: 0,     label: 'Root Node',      included: false, deviceTypes: [0x0016],                 parts: [13481, 13482, 13483, 13484] },
       { endpointId: 13481, label: 'Solax Inverter', included: false, deviceTypes: [0x0017, 0x0011, 0x0510], parts: [13482, 13483, 13484] },
-      { endpointId: 13482, label: 'PV String 1',    included: false, deviceTypes: [0x0510],                 parts: [] },
-      { endpointId: 13483, label: 'PV String 2',    included: false, deviceTypes: [0x0510],                 parts: [] },
+      { endpointId: 13482, label: 'PV String 1',    included: false, deviceTypes: [0x0510],                 parts: [],
+        tags: [{ namespaceId: 0x0a, tag: 0, namespace: 'Electrical Measurement', name: 'DC' }, { namespaceId: 0x07, tag: 1, namespace: 'Number', name: 'One' }] },
+      { endpointId: 13483, label: 'PV String 2',    included: false, deviceTypes: [0x0510],                 parts: [],
+        tags: [{ namespaceId: 0x0a, tag: 0, namespace: 'Electrical Measurement', name: 'DC' }, { namespaceId: 0x07, tag: 2, namespace: 'Number', name: 'Two' }] },
       { endpointId: 13484, label: 'Battery',        included: false, deviceTypes: [0x0510, 0x0011],         parts: [] },
     ],
     hasSubscription: true,
