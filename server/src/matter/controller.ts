@@ -39,6 +39,8 @@ import {
   EPM_VOLTAGE,
   PS_BAT_PERCENT,
   PS_CLUSTER,
+  EVSE_CLUSTER,
+  EVSE_SOC,
 } from '../domain/valueCache.js'
 import { log } from '../util/log.js'
 import { nowUnix } from '../util/time.js'
@@ -77,6 +79,7 @@ const MIRRORED: Record<string, { cluster: number; attrs: Record<string, number> 
     attrs: { voltage: EPM_VOLTAGE, activeCurrent: EPM_ACTIVE_CURRENT, activePower: EPM_ACTIVE_POWER },
   },
   powerSource: { cluster: PS_CLUSTER, attrs: { batPercentRemaining: PS_BAT_PERCENT } },
+  energyEvse: { cluster: EVSE_CLUSTER, attrs: { stateOfCharge: EVSE_SOC } },
 }
 
 const TARIFF_ATTRS = ['tariffInfo', 'tariffUnit', 'dayEntries', 'tariffPeriods', 'tariffComponents', 'currentDay', 'nextDay']

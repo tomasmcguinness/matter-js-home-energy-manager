@@ -14,6 +14,8 @@ const DEVICE_TYPE_NAMES: Record<number, string> = {
   0x0302: 'Temperature Sensor',
   0x0306: 'Flow Sensor',
   0x0309: 'Heat Pump',
+  0x050c: 'EVSE',
+  0x050d: 'Device Energy Management',
   0x050f: 'Water Heater',
   0x0510: 'Electrical Sensor',
   0x0512: 'Meter Reference Point',

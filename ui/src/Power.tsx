@@ -192,7 +192,7 @@ function ProfileSection({ url, date }: { url: string; date: string }) {
 
 // ---- 30-day usage history -------------------------------------------------
 
-type EnergyRole = 'grid' | 'solar' | 'load' | 'battery'
+type EnergyRole = 'grid' | 'solar' | 'load' | 'battery' | 'evse'
 type DailyEnergy = {
   nodes: { id: string; role: EnergyRole }[]
   // cost is in major currency units, present only for days with a recorded tariff.
@@ -249,7 +249,8 @@ function fmtDay(date: string): string {
 function buildHistory(data: DailyEnergy, labels: Map<string, string>) {
   const gridIds = data.nodes.filter(n => n.role === 'grid').map(n => n.id)
   const solarIds = data.nodes.filter(n => n.role === 'solar').map(n => n.id)
-  const loadIds = data.nodes.filter(n => n.role === 'load').map(n => n.id).sort()
+  // An EV charger is shown with the loads: what it took to charge the car.
+  const loadIds = data.nodes.filter(n => n.role === 'load' || n.role === 'evse').map(n => n.id).sort()
 
   const days = data.days.map(d => {
     const hasGrid = gridIds.some(id => d.kwh[id] !== undefined)
@@ -503,7 +504,7 @@ function heatSign(role?: EnergyRole): number {
 }
 
 function reverseLabel(role?: EnergyRole): string {
-  return role === 'grid' ? 'export' : role === 'battery' ? 'discharge' : 'reverse'
+  return role === 'grid' ? 'export' : role === 'battery' ? 'discharge' : role === 'evse' ? 'V2G' : 'reverse'
 }
 
 function fmtWh(wh: number): string {

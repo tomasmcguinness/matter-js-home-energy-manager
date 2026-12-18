@@ -6,6 +6,7 @@ import { Hems } from '../src/hems.js'
 import { buildServer } from '../src/api/http.js'
 import { originAllowed } from '../src/api/mcp.js'
 import { freezeAt, tmpDir } from './helpers.js'
+import { nowUnix } from '../src/util/time.js'
 
 let app: FastifyInstance | undefined
 afterEach(async () => {
@@ -87,6 +88,59 @@ describe('REST API', () => {
     expect(solar.statusCode).toBe(200)
     const surplus = await app.inject({ method: 'GET', url: '/api/forecast/surplus?date=2026-06-11' })
     expect(surplus.statusCode).toBe(200)
+  })
+
+  it('places the EV charger as an evse stream, never an appliance', async () => {
+    const { app, hems } = await server()
+    expect((await app.inject({ method: 'GET', url: '/api/topology/evse' })).json()).toEqual({ node: null })
+    const r = await app.inject({ method: 'PUT', url: '/api/topology/evse', payload: { nodeId: 12, endpointId: 421, label: 'Evse' } })
+    expect(r.json().edge).toMatchObject({ source: 'consumer_unit', sourceHandle: 'evse', target: 'evse' })
+    expect(hems.topology.streams()).toContainEqual({ graphId: 'evse', nodeId: 12, endpointId: 421, role: 'evse', isGrid: false })
+    expect(hems.topology.appliances().map(a => a.graphId)).not.toContain('evse')
+    expect((await app.inject({ method: 'GET', url: '/api/topology/evse' })).json().node.settings.label).toBe('Evse')
+  })
+
+  it("reads the car's state of charge from the charger's EVSE endpoint", async () => {
+    const { app, hems } = await server()
+    freezeAt('2026-06-10', 12)
+    await hems.devices.upsertFromInterrogation(12, { vendorName: 'V', productName: 'P' }, [
+      { endpointId: 0, label: '', deviceTypes: [0x0016], serverClusters: [], parts: [1, 419, 421] },
+      { endpointId: 1, label: '', deviceTypes: [0x000e], serverClusters: [], parts: [419, 421] },
+      { endpointId: 419, label: 'Evse', deviceTypes: [0x050c, 0x0013], serverClusters: [], parts: [421] },
+      { endpointId: 421, label: '', deviceTypes: [0x0510], serverClusters: [], parts: [] },
+    ])
+    const r = await app.inject({ method: 'PUT', url: '/api/topology/evse', payload: { nodeId: 12, endpointId: 421, label: 'Evse' } })
+    expect(r.json().node.settings.evseEndpointId).toBe(419)
+    expect(hems.topology.streams().find(s => s.role === 'evse')?.socEndpointId).toBe(419)
+
+    const now = nowUnix()
+    hems.values.set(12, 419, 0x0099, 0x0030, 78, now) // Energy EVSE StateOfCharge, whole percent
+    hems.values.set(12, 421, 0x0090, 0x0008, 7_000_000, now) // charging at 7 kW
+    expect((await app.inject({ method: 'GET', url: '/api/topology/evse' })).json().soc_pct).toBe(78)
+    const evse = (await app.inject({ method: 'GET', url: '/api/nodes' })).json().nodes.find((n: { id: string }) => n.id === 'evse')
+    expect(evse.values).toContainEqual({ clusterId: 0x0099, attributeId: 0x0030, value: 78 })
+
+    hems.powerLogger.refreshStreams()
+    hems.powerLogger.sample(now)
+    await hems.powerLogger.flush()
+    const soc = await hems.storage.series.readMinutes('soc:evse', '2026-06-10')
+    expect(soc?.map(p => p.mw)).toEqual([156]) // half-percent, as the battery's
+  })
+
+  it('lists only endpoints under a device type with ?within=', async () => {
+    const { app, hems } = await server()
+    await hems.devices.upsertFromInterrogation(12, { vendorName: 'V', productName: 'P' }, [
+      { endpointId: 0, label: '', deviceTypes: [0x0016], serverClusters: [], parts: [1, 2, 419, 421] },
+      { endpointId: 1, label: 'Meter', deviceTypes: [0x0510], serverClusters: [], parts: [] },
+      { endpointId: 2, label: '', deviceTypes: [0x000e], serverClusters: [], parts: [419, 421] },
+      { endpointId: 419, label: 'Evse', deviceTypes: [0x050c, 0x0013], serverClusters: [], parts: [421] },
+      { endpointId: 421, label: '', deviceTypes: [0x0510], serverClusters: [], parts: [] },
+    ])
+    const all = await app.inject({ method: 'GET', url: '/api/devices/endpoints?deviceTypeId=0x0510' })
+    expect(all.json().endpoints.map((e: { endpointId: number }) => e.endpointId)).toEqual([1, 421])
+    const ev = await app.inject({ method: 'GET', url: '/api/devices/endpoints?deviceTypeId=0x0510&within=0x050C' })
+    expect(ev.json().endpoints).toMatchObject([{ endpointId: 421, label: 'Evse' }])
+    expect((await app.inject({ method: 'GET', url: '/api/devices/endpoints?deviceTypeId=0x0510&within=x' })).statusCode).toBe(400)
   })
 
   it('exposes the companion info endpoint', async () => {

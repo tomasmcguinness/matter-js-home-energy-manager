@@ -12,7 +12,7 @@ import { GRID_STREAM, nodeStream, socStream } from '../storage/types.js'
 import { dayStart, isSafeToken, isValidDate, localHour, localHourStart, nowUnix, today } from '../util/time.js'
 import type { StreamInfo, Topology } from './topology.js'
 import type { ValueCache } from './valueCache.js'
-import { EPM_ACTIVE_POWER, EPM_CLUSTER, PS_BAT_PERCENT, PS_CLUSTER } from './valueCache.js'
+import { EPM_ACTIVE_POWER, EPM_CLUSTER, EVSE_CLUSTER, EVSE_SOC, PS_BAT_PERCENT, PS_CLUSTER } from './valueCache.js'
 import { log } from '../util/log.js'
 
 export const SAMPLE_MS = 15_000
@@ -105,6 +105,10 @@ export class PowerLogger {
       if (a.info.role === 'battery') {
         const soc = this.values.get(a.info.nodeId, a.info.endpointId, PS_CLUSTER, PS_BAT_PERCENT)
         if (soc && soc.value >= 0 && soc.value <= 200) a.socHalfPct = soc.value
+      } else if (a.info.role === 'evse') {
+        // The car's state of charge, whole percent, logged in the same half-percent units.
+        const soc = this.values.get(a.info.nodeId, a.info.socEndpointId ?? a.info.endpointId, EVSE_CLUSTER, EVSE_SOC)
+        if (soc && soc.value >= 0 && soc.value <= 100) a.socHalfPct = soc.value * 2
       }
     }
   }

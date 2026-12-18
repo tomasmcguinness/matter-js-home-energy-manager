@@ -25,6 +25,8 @@ function ConsumerUnitNode({ data }: { data: { label: string } }) {
       {/* The tariff source prices the grid import; it carries no power. */}
       <Handle type="target" position={Position.Left} id="tariff" style={{ top: '70%' }} />
       <Handle type="target" position={Position.Bottom} id="solar_input" />
+      {/* The EV charger's circuit (this server only): charges the car, or takes V2G output back. */}
+      <Handle type="source" position={Position.Bottom} id="evse" style={{ left: '80%' }} />
       {/* Fixed feed to the Unallocated node; not a circuit the user can wire. */}
       <Handle type="source" position={Position.Top} id="unallocated" isConnectable={false} />
       {/* Tall enough that the circuit handles on the right edge don't overlap. */}
@@ -45,7 +47,7 @@ function ConsumerUnitNode({ data }: { data: { label: string } }) {
 }
 
 type PowerMeasurement = { voltage?: number, current?: number, power?: number }
-type DeviceNodeData = { label: string; nodeId?: number; endpointId?: number; power?: PowerMeasurement; batteryPercent?: number; standbyW?: number; status?: LoadStatus; appliance?: string }
+type DeviceNodeData = { label: string; nodeId?: number; endpointId?: number; socEndpointId?: number; power?: PowerMeasurement; batteryPercent?: number; standbyW?: number; status?: LoadStatus; appliance?: string }
 
 // Running state of an appliance, derived from its live draw and learned standby.
 type LoadStatus = 'running' | 'standby' | 'off'
@@ -95,6 +97,9 @@ const EPM_POWER = 0x08
 // half-percent units (0..200), so state of charge = value / 2.
 const POWER_SOURCE_CLUSTER = 0x2f
 const BAT_PERCENT_REMAINING = 0x0c
+// Energy EVSE cluster (0x0099). StateOfCharge is the car's battery in whole percent.
+const ENERGY_EVSE_CLUSTER = 0x99
+const EVSE_STATE_OF_CHARGE = 0x30
 
 // A cached attribute value as delivered by /api/nodes and by websocket updates.
 type ValueEntry = { clusterId: number; attributeId: number; value: number }
@@ -122,6 +127,9 @@ function batteryPercentFromAttribute(clusterId: number, attributeId: number, val
     if (value === null) return null
     console.log('PowerSource update received!')
     return Math.max(0, Math.min(100, value / 2))
+  }
+  if (clusterId === ENERGY_EVSE_CLUSTER && attributeId === EVSE_STATE_OF_CHARGE) {
+    return value === null ? null : Math.max(0, Math.min(100, value))
   }
   return undefined
 }
@@ -316,6 +324,48 @@ function BatteryNode({ data }: { data: DeviceNodeData }) {
   )
 }
 
+// Green/amber/red by how full a battery is, as on the battery node.
+const socColor = (pct: number) => pct >= 50 ? '#3b6d11' : pct >= 20 ? '#b45309' : '#a32d2d'
+
+// The EV charger on the consumer unit's `evse` circuit. Matter convention:
+// positive ActivePower = charging the car, negative = feeding the house (V2G).
+function EvseNode({ data }: { data: DeviceNodeData }) {
+  const w = data.power?.power
+  const discharging = w !== undefined && w < 0
+  let label = 'Idle'
+  let color = '#94a3b8'
+  let bg = '#f1f5f9'
+  if (w !== undefined && w !== 0) {
+    label = discharging ? `V2G ${fmt(Math.abs(w), 'W')}` : `Charging ${fmt(Math.abs(w), 'W')}`
+    color = discharging ? '#a32d2d' : '#3b6d11'
+    bg = discharging ? '#fcebeb' : '#eaf3de'
+  }
+  return (
+    <>
+      <Handle type="target" position={Position.Top} id="power-in" />
+      <div style={{ padding: '4px 10px', background: '#e0f2fe', borderBottom: '1px solid #bae6fd', fontSize: 12, fontWeight: 600, color: '#1e293b', whiteSpace: 'nowrap' }}>
+        🔌 {data.label}
+      </div>
+      {/* The car's state of charge, when the charger can read it from the vehicle. */}
+      {data.batteryPercent !== undefined && (
+        <div style={{ padding: '6px 10px 0', textAlign: 'center' }}>
+          <div style={{ fontSize: 20, fontWeight: 700, color: socColor(data.batteryPercent), lineHeight: 1 }}>{Math.round(data.batteryPercent)}%</div>
+          <div style={{ marginTop: 5, height: 8, borderRadius: 4, background: '#e2e8f0', overflow: 'hidden' }}>
+            <div style={{ width: `${data.batteryPercent}%`, height: '100%', background: socColor(data.batteryPercent), borderRadius: 4, transition: 'width .4s ease' }} />
+          </div>
+        </div>
+      )}
+      <div style={{ minWidth: '100px', padding: '5px 10px', display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 8, rowGap: 2, fontSize: 12 }}>
+        <span style={{ color: '#94a3b8' }}>V</span><span style={{ textAlign: 'right' }}>{fmt(data.power?.voltage, 'V')}</span>
+        <span style={{ color: '#94a3b8' }}>I</span><span style={{ textAlign: 'right' }}>{fmt(data.power?.current, 'A')}</span>
+      </div>
+      <div style={{ minWidth: '120px', padding: '6px 10px', fontSize: 12, fontWeight: 600, color, background: bg, borderRadius: 4, margin: 6, textAlign: 'center' }}>
+        {label}
+      </div>
+    </>
+  )
+}
+
 // A Sub Consumer Unit: a sub-distribution board fed from one incoming feed
 // (power-in, left) that fans out across several circuit handles (circuit_1..
 // circuit_N, right) which loads hang off. This mirrors a real installation where
@@ -445,6 +495,7 @@ const nodeTypes = {
   solarInverter: SolarInverterNode,
   pvString: PvStringNode,
   battery: BatteryNode,
+  evse: EvseNode,
   subConsumerUnit: SubConsumerUnitNode,
   tariff: TariffNode,
   unallocated: UnallocatedNode,
@@ -762,7 +813,9 @@ function Topology() {
     setNodes(nds => nds.map(n => {
       const key = `${n.data.nodeId}:${n.data.endpointId}`
       const power = powerByKey.get(key)
-      const battery = batteryByKey.get(key)
+      // An EV charger's state of charge is reported on its EVSE endpoint.
+      const socKey = n.data.socEndpointId !== undefined ? `${n.data.nodeId}:${n.data.socEndpointId}` : key
+      const battery = batteryByKey.get(socKey)
       if (!power && battery === undefined) return n
       const standbyW = standbyByNodeId.current.get(n.id)
       const status = power?.power !== undefined && standbyW !== undefined ? loadStatus(power.power, standbyW) : undefined
@@ -1095,6 +1148,7 @@ function Topology() {
               label: (n.settings?.name as string) || (n.settings?.label as string) || n.id,
               nodeId: n.settings?.nodeId as number | undefined,
               endpointId: n.settings?.endpointId as number | undefined,
+              ...(typeof n.settings?.evseEndpointId === 'number' ? { socEndpointId: n.settings.evseEndpointId } : {}),
               ...(typeof n.settings?.outputs === 'number' ? { outputs: n.settings.outputs } : {}),
               ...(typeof n.settings?.circuits === 'number' ? { circuits: n.settings.circuits } : {}),
               ...(hasPower ? { power } : {}),

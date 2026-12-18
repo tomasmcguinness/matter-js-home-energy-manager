@@ -200,6 +200,7 @@ export class EnergyAnalytics {
     if (!grid) return null
     const inv = new Array<number>(MAX_DAY_MINUTES).fill(0)
     const bat = new Array<number>(MAX_DAY_MINUTES).fill(0)
+    const ev = new Array<number>(MAX_DAY_MINUTES).fill(0) // what a V2G charger feeds the house
     let soc: number[] | null = null
     const loads: [string, number[]][] = []
     for (const s of streams) {
@@ -209,7 +210,11 @@ export class EnergyAnalytics {
       else if (s.role === 'battery') {
         for (let i = 0; i < MAX_DAY_MINUTES; i++) bat[i] += supplied(m[i])
         if (!soc) soc = await this.loadMinutes(socStream(s.graphId), date, -1)
-      } else loads.push([s.graphId, m])
+      } else {
+        // An EV charger is a load while charging the car; while discharging it (V2G) it supplies the house.
+        loads.push([s.graphId, m])
+        if (s.role === 'evse') for (let i = 0; i < MAX_DAY_MINUTES; i++) ev[i] += Math.max(0, supplied(m[i]))
+      }
     }
     const haveSoc = soc !== null
 
@@ -238,19 +243,22 @@ export class EnergyAnalytics {
       const gridW = grid[i] / 1000
       const invW = inv[i] / 1000
       const batW = bat[i] / 1000 // supplied: + discharging, - charging
+      const evW = ev[i] / 1000
 
       let loadsSum = 0
       for (const [, m] of loads) loadsSum += m[i] > 0 ? m[i] / 1000 : 0
-      let total = gridW + invW
+      let total = gridW + invW + evW
       if (loadsSum > total) total = loadsSum // metering disagreement: never a negative remainder
 
       if (total > 0) {
         const g = Math.min(gridW > 0 ? gridW / total : 0, 1)
         const invPos = invW > 0 ? invW : 0
+        // The non-grid share comes from the inverter and a V2G car, pro rata; the car's is not solar.
+        const invShare = invPos + evW > 0 ? invPos / (invPos + evW) : 1
         const dis = batW > 0 ? batW : 0
         const b = invPos > 0 ? Math.min(dis, invPos) / invPos : 0
         const f = L.known ? L.f : 0
-        const s = (1 - g) * (1 - b + b * f)
+        const s = (1 - g) * invShare * (1 - b + b * f)
         loads.forEach(([, m], k) => {
           const v = m[i]
           if (v <= 0) return
@@ -266,7 +274,7 @@ export class EnergyAnalytics {
           // Import the house used, at this slot's price, plus the grid share of
           // the battery's output at what that charge cost.
           const usedImport = gridW > 0 ? Math.min(gridW, total) : 0
-          const batHouse = total * (1 - g) * b
+          const batHouse = total * (1 - g) * invShare * b
           const cost = (usedImport / 60000) * price + (batHouse / 60000) * (1 - f) * batteryGridPrice(L, cheapest)
           loads.forEach(([, m], k) => {
             if (m[i] > 0) loadCost[k] += cost * (m[i] / 1000 / total)
@@ -781,12 +789,13 @@ export class EnergyAnalytics {
       const grid = await this.hourlyByHour(GRID_STREAM, day)
       if (!grid) continue
       // What the house used is grid plus inverter output; the battery's flow is already in the inverter's reading.
+      // An EV charger's flow is netted out too: charging the car is not the house's consumption, V2G output feeds it.
       const sup = new Array<number>(24).fill(0)
       const loadMw = loads.map(() => new Array<number>(24).fill(0))
       let k = 0
       for (const s of streams) {
         const isLoad = s.role === 'load'
-        if (isLoad || s.role === 'solar') {
+        if (isLoad || s.role === 'solar' || s.role === 'evse') {
           const v = await this.hourlyByHour(nodeStream(s.graphId), day)
           if (v) for (let h = 0; h < 24; h++) {
             if (isLoad) loadMw[k][h] = v.mw[h] > 0 ? v.mw[h] : 0
@@ -872,6 +881,7 @@ export class EnergyAnalytics {
     const gridW = grid.mw / 1000
     let invW = 0
     let batW = 0
+    let evW = 0
     let loadsSum = 0
     let haveBattery = false
     let complete = true
@@ -886,13 +896,15 @@ export class EnergyAnalytics {
         batW += supplied(l.mw) / 1000
         haveBattery = true
       } else if (l.mw > 0) loadsSum += l.mw / 1000
+      else if (l.s.role === 'evse') evW += supplied(l.mw) / 1000 // V2G: the car feeds the house
     }
-    let total = gridW + invW
+    let total = gridW + invW + evW
     if (loadsSum > total) total = loadsSum
     if (total < 0) total = 0
 
     const g = Math.min(total > 0 && gridW > 0 ? gridW / total : 0, 1)
     const invPos = invW > 0 ? invW : 0
+    const invShare = invPos + evW > 0 ? invPos / (invPos + evW) : 1 // the inverter's part of the non-grid share
     const dis = batW > 0 ? batW : 0
     const b = invPos > 0 ? Math.min(dis, invPos) / invPos : 0
 
@@ -922,7 +934,7 @@ export class EnergyAnalytics {
 
     const importW = gridW > 0 ? gridW : 0
     const usedImport = Math.min(importW, total)
-    const batHouse = total * (1 - g) * b
+    const batHouse = total * (1 - g) * invShare * b
     const rate = (usedImport / 1000) * price + (batHouse / 1000) * batPrice // per hour
     const chargeRate = ((importW - usedImport) / 1000) * price // import going into the battery
 
@@ -934,7 +946,10 @@ export class EnergyAnalytics {
     root.consumption_w = total
     root.import_w = importW
     root.export_w = gridW < 0 ? -gridW : 0
-    root.sources_w = { grid: total * g, solar: total * (1 - g) * (1 - b), battery: total * (1 - g) * b }
+    const nonGrid = total * (1 - g)
+    root.sources_w = { grid: total * g, solar: nonGrid * invShare * (1 - b), battery: nonGrid * invShare * b }
+    // A V2G car's output; its charge was already costed to the charger as a load, so it is free here.
+    if (live.some(l => l.s.role === 'evse')) (root.sources_w as Record<string, number>).vehicle = nonGrid * (1 - invShare)
     if (priced) {
       root.cost_per_hour = rate
       if (total > 0) root.effective_price = rate / (total / 1000)
@@ -945,7 +960,7 @@ export class EnergyAnalytics {
     }
     const names = this.names()
     root.loads = live
-      .filter(l => l.s.role === 'load')
+      .filter(l => l.s.role === 'load' || l.s.role === 'evse')
       .map(l => {
         const o: Record<string, unknown> = { id: l.s.graphId, name: names.get(l.s.graphId) || l.s.graphId }
         if (l.have) {

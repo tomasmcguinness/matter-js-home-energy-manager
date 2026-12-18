@@ -14,6 +14,8 @@ export const EPM_ACTIVE_CURRENT = 0x0005
 export const EPM_ACTIVE_POWER = 0x0008
 export const PS_CLUSTER = 0x002f // Power Source
 export const PS_BAT_PERCENT = 0x000c
+export const EVSE_CLUSTER = 0x0099 // Energy EVSE
+export const EVSE_SOC = 0x0030 // StateOfCharge: the car's battery in whole percent (0..100), null when unknown
 
 export interface ValueEntry {
   nodeId: number

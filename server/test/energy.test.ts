@@ -79,6 +79,26 @@ describe('solar/grid split', () => {
     expect(ds!.end.f).toBeCloseTo(1)
   })
 
+  it('counts a V2G charger as a load while charging and a non-solar supply while discharging', async () => {
+    const { storage } = await tmpStorage()
+    const withEvse: StreamInfo[] = [...streams, { graphId: 'evse', nodeId: 4, endpointId: 421, role: 'evse', isGrid: false }]
+    const energy = new EnergyAnalytics(storage, new TariffService(storage), () => withEvse)
+    // First hour: the car charges at 2 kW from 1 kW grid + 1 kW solar. Second hour:
+    // it feeds 1 kW to the house alongside 1 kW of solar while the kettle runs at 2 kW.
+    await storage.series.writeMinutes(GRID_STREAM, DATE, minutes(m => (m < 60 ? 1_000_000 : 0), 120))
+    await storage.series.writeMinutes(nodeStream('solar_inverter'), DATE, minutes(() => -1_000_000, 120))
+    await storage.series.writeMinutes(nodeStream('evse'), DATE, minutes(m => (m < 60 ? 2_000_000 : -1_000_000), 120))
+    await storage.series.writeMinutes(nodeStream('kettle'), DATE, minutes(m => (m < 60 ? 0 : 2_000_000), 120))
+    const ds = await energy.computeDaySplit(DATE, withEvse, { e_wh: 0, f: 0, known: false, soc: false })
+    const [evSolar, evGrid] = ds!.wh.get('evse')!
+    expect(evSolar).toBeCloseTo(1000)
+    expect(evGrid).toBeCloseTo(1000)
+    // Half the kettle came from the car, which is not solar.
+    const [kSolar] = ds!.wh.get('kettle')!
+    expect(kSolar).toBeCloseTo(1000)
+    expect(ds!.wh.get(UNMONITORED_KEY)?.[0] ?? 0).toBeCloseTo(0)
+  })
+
   it('daily energy reports kWh, cost and split per node', async () => {
     const { storage, energy } = await setup()
     freezeAt(DATE, 23, 59)
