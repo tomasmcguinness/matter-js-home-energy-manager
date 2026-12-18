@@ -95,6 +95,31 @@ describe('REST API', () => {
     expect(r.json()).toMatchObject({ v: 1, name: 'Test HEMS' })
   })
 
+  it('unlinks a removed device from the graph but keeps its nodes', async () => {
+    const { app, hems } = await server()
+    await app.inject({ method: 'PUT', url: '/api/topology/grid', payload: { nodeId: 5, endpointId: 1, label: 'Grid' } })
+    await app.inject({
+      method: 'PUT',
+      url: '/api/nodes/dishwasher/settings',
+      payload: { label: 'Dishwasher', type: 'appliance', nodeId: 6, endpointId: 2, device: { nodeId: 5, endpointId: 3, deviceType: 117 } },
+    })
+    await app.inject({ method: 'PUT', url: '/api/nodes/other/settings', payload: { label: 'Other', nodeId: 7, endpointId: 1 } })
+
+    const r = await app.inject({ method: 'DELETE', url: '/api/devices/5' })
+    expect(r.statusCode).toBe(200)
+
+    const grid = hems.topology.findNode('grid_meter')!.settings
+    expect(grid.label).toBe('Grid')
+    expect(grid.nodeId).toBeUndefined()
+    expect(grid.endpointId).toBeUndefined()
+    const dw = hems.topology.findNode('dishwasher')!.settings
+    expect(dw.device).toBeUndefined()
+    expect(dw.nodeId).toBe(6)
+    expect(hems.topology.findNode('other')!.settings.nodeId).toBe(7)
+    expect(hems.topology.streams().some(s => s.nodeId === 5)).toBe(false)
+    expect(hems.topology.applianceLinks()).toEqual([])
+  })
+
   it('rejects commissioning when Matter is off', async () => {
     const { app } = await server()
     const r = await app.inject({ method: 'POST', url: '/controller/commission', payload: { onboardingPayload: 'MT:Y.K90AFN00KA0648G00' } })

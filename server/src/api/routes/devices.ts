@@ -8,10 +8,14 @@ import { sendError } from '../http.js'
 import { body, parseNodeId, q } from '../params.js'
 import { log } from '../../util/log.js'
 
-/** Remove a device: unpair from the fabric (or forget if unreachable), then from the registry. */
+/**
+ * Remove a device: unpair from the fabric (or forget if unreachable), then from
+ * the registry and from every graph node that referenced it.
+ */
 export async function removeDevice(hems: Hems, nodeId: number): Promise<void> {
   if (hems.matter.started) await hems.matter.remove(nodeId)
   await hems.devices.remove(nodeId)
+  await hems.topology.unlinkMatterNode(nodeId)
 }
 
 export function commissionErrorReply(reply: FastifyReply, e: unknown): FastifyReply {

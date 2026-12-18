@@ -147,6 +147,31 @@ export class Topology extends EventEmitter {
     await this.commit()
   }
 
+  /**
+   * A Matter node left the fabric: drop every graph reference to it (a meter's
+   * settings.nodeId/endpointId, which also covers the tariff source, and an
+   * appliance's linked settings.device). The graph nodes themselves stay, since
+   * logged streams and learned profiles are keyed by their ids and a
+   * replacement device can be wired to them. Returns whether anything changed.
+   */
+  async unlinkMatterNode(nodeId: number): Promise<boolean> {
+    let changed = false
+    for (const n of this.#nodes) {
+      if (n.settings.nodeId === nodeId) {
+        delete n.settings.nodeId
+        delete n.settings.endpointId
+        changed = true
+      }
+      const d = n.settings.device as Record<string, unknown> | undefined
+      if (d && typeof d === 'object' && d.nodeId === nodeId) {
+        delete n.settings.device
+        changed = true
+      }
+    }
+    if (changed) await this.commit()
+    return changed
+  }
+
   async upsertEdge(edge: GraphEdge): Promise<void> {
     const clean: GraphEdge = { id: edge.id, source: edge.source, target: edge.target }
     if (edge.sourceHandle) clean.sourceHandle = edge.sourceHandle
