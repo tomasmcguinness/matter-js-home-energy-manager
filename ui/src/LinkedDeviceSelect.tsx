@@ -18,6 +18,7 @@ export function LinkedDeviceSelect({ id, value, onChange, className, style }: {
 }) {
   const [options, setOptions] = useState<LinkedDevice[]>(value ? [value] : [])
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     fetch(`/api/devices/endpoints?deviceTypeId=${DISHWASHER_DEVICE_TYPE},${LAUNDRY_WASHER_DEVICE_TYPE}&role=device`)
@@ -33,7 +34,7 @@ export function LinkedDeviceSelect({ id, value, onChange, className, style }: {
           }))
         setOptions([...(value ? [value] : []), ...others])
       })
-      .catch(() => { })
+      .catch(() => setFailed(true))
       .finally(() => setLoading(false))
     // Only the link the modal opened with is pinned to the top.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -41,20 +42,30 @@ export function LinkedDeviceSelect({ id, value, onChange, className, style }: {
 
   if (loading) return <p style={{ fontSize: 13, color: '#94a3b8', margin: 0 }}>Loading appliances…</p>
 
+  // Nothing to link: say why rather than offer a lone "None".
+  const note = failed
+    ? 'Could not load the commissioned appliances.'
+    : options.length === 0
+      ? 'No Matter dishwasher or washing machine is commissioned, or each one is already linked to another appliance. Plugs and meters are not listed here.'
+      : null
+
   return (
-    <select
-      id={id}
-      className={className}
-      style={style}
-      value={value ? key(value) : ''}
-      onChange={e => onChange(options.find(o => key(o) === e.target.value) ?? null)}
-    >
-      <option value="">None</option>
-      {options.map(o => (
-        <option key={key(o)} value={key(o)}>
-          {o.label} ({deviceTypeName(o.deviceType)}) — Node 0x{o.nodeId.toString(16).toUpperCase()} · EP {o.endpointId}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        id={id}
+        className={className}
+        style={style}
+        value={value ? key(value) : ''}
+        onChange={e => onChange(options.find(o => key(o) === e.target.value) ?? null)}
+      >
+        <option value="">None</option>
+        {options.map(o => (
+          <option key={key(o)} value={key(o)}>
+            {o.label} ({deviceTypeName(o.deviceType)}) — Node 0x{o.nodeId.toString(16).toUpperCase()} · EP {o.endpointId}
+          </option>
+        ))}
+      </select>
+      {note && <p style={{ fontSize: 12, color: '#b45309', margin: '4px 0 0' }}>{note}</p>}
+    </>
   )
 }
