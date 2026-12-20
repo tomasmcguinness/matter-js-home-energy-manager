@@ -8,6 +8,7 @@ export const DT_POWER_SOURCE = 0x0011
 export const DT_BRIDGED_NODE = 0x0013
 export const DT_SOLAR_POWER = 0x0017
 export const DT_ELECTRICAL_SENSOR = 0x0510
+export const DT_ELECTRICAL_ENERGY_TARIFF = 0x0513
 export const DEM_CLUSTER = 0x0098
 
 /** Interrogated structure of one endpoint (before parent resolution). */

@@ -2,7 +2,7 @@
 
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Hems } from '../../hems.js'
-import { DT_ELECTRICAL_SENSOR, DT_SOLAR_POWER } from '../../domain/deviceRegistry.js'
+import { DT_ELECTRICAL_ENERGY_TARIFF, DT_ELECTRICAL_SENSOR, DT_SOLAR_POWER } from '../../domain/deviceRegistry.js'
 import { CommissionError } from '../../matter/controller.js'
 import { sendError } from '../http.js'
 import { body, parseNodeId, q } from '../params.js'
@@ -56,7 +56,10 @@ export function registerDeviceRoutes(app: FastifyInstance, hems: Hems): void {
    * decimal or 0x hex, up to 4) not yet claimed by a graph node; label inherited
    * from the nearest labelled ancestor. With role=device, the claims are
    * appliances' linked devices (settings.device) instead of meters, so one
-   * endpoint can be an appliance's meter and its device.
+   * endpoint can be an appliance's meter and its device. A match on Electrical
+   * Energy Tariff ignores meter claims: the spec's Electrical Meter puts
+   * Electrical Energy Tariff and Electrical Sensor on one endpoint, already
+   * claimed as the grid meter.
    */
   app.get('/api/devices/endpoints', async (req, reply) => {
     const raw = q(req).deviceTypeId
@@ -76,7 +79,8 @@ export function registerDeviceRoutes(app: FastifyInstance, hems: Hems): void {
       for (const ep of d.endpoints) {
         const matched = filters.find(f => ep.deviceTypes.includes(f))
         if (matched === undefined) continue
-        if (used.some(u => u.nodeId === d.nodeId && u.endpointId === ep.endpointId)) continue
+        const source = q(req).role !== 'device' && matched === DT_ELECTRICAL_ENERGY_TARIFF
+        if (!source && used.some(u => u.nodeId === d.nodeId && u.endpointId === ep.endpointId)) continue
         let label = ep.label || undefined
         let parent = ep.parentEndpointId
         const seen = new Set<number>()

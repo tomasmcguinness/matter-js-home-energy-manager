@@ -327,11 +327,14 @@ export class Topology extends EventEmitter {
    * Matter endpoints already claimed by a graph node: as a meter
    * (settings.nodeId/endpointId), or with role "device" as an appliance's linked
    * device (settings.device), so one endpoint can be both an appliance's meter
-   * and its device.
+   * and its device. The tariff source meters nothing and claims no meter
+   * endpoint: the spec's Electrical Meter carries its Electrical Energy Tariff
+   * and Electrical Sensor on one endpoint.
    */
   usedEndpoints(role: 'meter' | 'device' = 'meter'): { nodeId: number; endpointId: number }[] {
     const out: { nodeId: number; endpointId: number }[] = []
     for (const n of this.#nodes) {
+      if (role === 'meter' && n.settings?.type === 'tariff') continue
       const claim = (role === 'device' ? n.settings.device : n.settings) as Record<string, unknown> | undefined
       if (!claim || typeof claim !== 'object') continue
       const nid = claim.nodeId

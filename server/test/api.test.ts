@@ -95,6 +95,22 @@ describe('REST API', () => {
     expect(r.json()).toMatchObject({ v: 1, name: 'Test HEMS' })
   })
 
+  it('lists the grid meter endpoint as a tariff source too', async () => {
+    const { app, hems } = await server()
+    await hems.devices.upsertFromInterrogation(13, { vendorName: 'V', productName: 'P' }, [
+      { endpointId: 0, label: '', deviceTypes: [0x0016], serverClusters: [], parts: [1] },
+      { endpointId: 1, label: 'ZLinky', deviceTypes: [0x0013, 0x0513, 0x0510, 0x0511], serverClusters: [], parts: [] },
+    ])
+    for (const url of ['/api/topology/grid', '/api/topology/tariff']) {
+      const put = await app.inject({ method: 'PUT', url, payload: { nodeId: 13, endpointId: 1, label: 'ZLinky' } })
+      expect(put.statusCode).toBe(200)
+    }
+    const tariff = await app.inject({ method: 'GET', url: '/api/devices/endpoints?deviceTypeId=0x0513' })
+    expect(tariff.json().endpoints).toMatchObject([{ nodeId: 13, endpointId: 1 }])
+    const meters = await app.inject({ method: 'GET', url: '/api/devices/endpoints?deviceTypeId=0x0510' })
+    expect(meters.json().endpoints).toEqual([])
+  })
+
   it('rejects commissioning when Matter is off', async () => {
     const { app } = await server()
     const r = await app.inject({ method: 'POST', url: '/controller/commission', payload: { onboardingPayload: 'MT:Y.K90AFN00KA0648G00' } })
